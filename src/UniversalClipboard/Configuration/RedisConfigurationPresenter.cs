@@ -1,3 +1,4 @@
+using UniversalClipboard.Redis;
 using UniversalClipboard.Secrets;
 
 namespace UniversalClipboard.Configuration;
@@ -55,11 +56,22 @@ public sealed class RedisConfigurationPresenter
 {
     private readonly IAppConfigStore _configStore;
     private readonly ISecretStore _secretStore;
+    private readonly IRedisConnectionCheckClient _connectionCheckClient;
 
     public RedisConfigurationPresenter(IAppConfigStore configStore, ISecretStore secretStore)
+        : this(configStore, secretStore, new RedisConnectionCheckClient())
+    {
+    }
+
+    public RedisConfigurationPresenter(
+        IAppConfigStore configStore,
+        ISecretStore secretStore,
+        IRedisConnectionCheckClient connectionCheckClient)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
+        _connectionCheckClient = connectionCheckClient
+            ?? throw new ArgumentNullException(nameof(connectionCheckClient));
     }
 
     public async ValueTask<RedisConfigurationDialogState> LoadAsync(
@@ -77,56 +89,31 @@ public sealed class RedisConfigurationPresenter
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        var normalizedEndpoint = Normalize(input.RedisEndpoint);
-        var accessKey = Normalize(input.RedisAccessKey);
-        var syncNamespace = Normalize(input.SyncNamespace);
-
-        if (RedisEndpointConfiguration.TryParseConnectionString(
-                normalizedEndpoint,
-                out var connectionStringParts)
-            && connectionStringParts is not null)
+        var preparedInput = PrepareInput(input);
+        if (preparedInput.Errors.Count > 0)
         {
-            normalizedEndpoint = connectionStringParts.RedisEndpoint;
-            if (string.IsNullOrWhiteSpace(accessKey))
-            {
-                accessKey = Normalize(connectionStringParts.RedisAccessKey);
-            }
-
-            if (string.IsNullOrWhiteSpace(syncNamespace))
-            {
-                syncNamespace = RedisEndpointConfiguration.DeriveNamespaceFromEndpoint(normalizedEndpoint);
-            }
+            return RedisConfigurationSaveResult.Failed(preparedInput.Errors);
         }
 
-        var config = new AppConfig
-        {
-            SyncNamespace = syncNamespace,
-            RedisEndpoint = normalizedEndpoint,
-            MaxTextBytes = AppConfigDefaults.MaxTextBytes,
-            HistoryLimit = AppConfigDefaults.HistoryLimit,
-            UploadEnabled = true
-        };
-
-        var errors = config.Validate()
-            .Issues
-            .Select(static issue => issue.Message)
-            .ToList();
-
-        if (string.IsNullOrWhiteSpace(accessKey))
-        {
-            errors.Add("Redis access key is required.");
-        }
-
-        if (errors.Count > 0)
-        {
-            return RedisConfigurationSaveResult.Failed(errors);
-        }
-
-        await _secretStore.SaveRedisAccessKeyAsync(accessKey, cancellationToken).ConfigureAwait(false);
-        await _configStore.SaveAsync(config, cancellationToken).ConfigureAwait(false);
+        await _secretStore
+            .SaveRedisAccessKeyAsync(preparedInput.RedisAccessKey, cancellationToken)
+            .ConfigureAwait(false);
+        await _configStore
+            .SaveAsync(preparedInput.Config, cancellationToken)
+            .ConfigureAwait(false);
 
         return RedisConfigurationSaveResult.Successful;
     }
+
+    public ValueTask<RedisConnectionCheckResult> CheckReadAsync(
+        RedisConfigurationInput input,
+        CancellationToken cancellationToken = default)
+        => CheckAsync(input, RedisConnectionCheckKind.Read, cancellationToken);
+
+    public ValueTask<RedisConnectionCheckResult> CheckWriteAsync(
+        RedisConfigurationInput input,
+        CancellationToken cancellationToken = default)
+        => CheckAsync(input, RedisConnectionCheckKind.Write, cancellationToken);
 
     public static RedisConnectionStringPopulateResult PopulateFromConnectionString(
         string? connectionString,
@@ -154,4 +141,120 @@ public sealed class RedisConfigurationPresenter
     }
 
     private static string Normalize(string? value) => value?.Trim() ?? string.Empty;
+
+    private async ValueTask<RedisConnectionCheckResult> CheckAsync(
+        RedisConfigurationInput input,
+        RedisConnectionCheckKind kind,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        var preparedInput = PrepareInput(input);
+        if (preparedInput.Errors.Count > 0)
+        {
+            return RedisConnectionCheckResult.Failed(kind, string.Empty, preparedInput.Errors);
+        }
+
+        try
+        {
+            var optionsFactory = new RedisConnectionOptionsFactory(
+                new EphemeralRedisAccessKeySecretStore(preparedInput.RedisAccessKey));
+            var connectionOptions = await optionsFactory
+                .CreateAsync(preparedInput.Config, cancellationToken)
+                .ConfigureAwait(false);
+
+            return kind == RedisConnectionCheckKind.Read
+                ? await _connectionCheckClient
+                    .CheckReadAsync(
+                        connectionOptions,
+                        preparedInput.Config.SyncNamespace,
+                        cancellationToken)
+                    .ConfigureAwait(false)
+                : await _connectionCheckClient
+                    .CheckWriteAsync(
+                        connectionOptions,
+                        preparedInput.Config.SyncNamespace,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+        }
+        catch (AppConfigValidationException exception)
+        {
+            return RedisConnectionCheckResult.Failed(
+                kind,
+                string.Empty,
+                exception.Result.Issues.Select(static issue => issue.Message));
+        }
+        catch (RedisConnectionOptionsException exception)
+        {
+            return RedisConnectionCheckResult.Failed(
+                kind,
+                string.Empty,
+                [exception.Message]);
+        }
+    }
+
+    private static PreparedRedisConfigurationInput PrepareInput(RedisConfigurationInput input)
+    {
+        var normalizedEndpoint = Normalize(input.RedisEndpoint);
+        var accessKey = Normalize(input.RedisAccessKey);
+        var syncNamespace = Normalize(input.SyncNamespace);
+
+        if (RedisEndpointConfiguration.TryParseConnectionString(
+                normalizedEndpoint,
+                out var connectionStringParts)
+            && connectionStringParts is not null)
+        {
+            normalizedEndpoint = connectionStringParts.RedisEndpoint;
+            if (string.IsNullOrWhiteSpace(accessKey))
+            {
+                accessKey = Normalize(connectionStringParts.RedisAccessKey);
+            }
+
+            if (string.IsNullOrWhiteSpace(syncNamespace))
+            {
+                syncNamespace = RedisEndpointConfiguration
+                    .DeriveNamespaceFromEndpoint(normalizedEndpoint);
+            }
+        }
+
+        var config = new AppConfig
+        {
+            SyncNamespace = syncNamespace,
+            RedisEndpoint = normalizedEndpoint,
+            MaxTextBytes = AppConfigDefaults.MaxTextBytes,
+            HistoryLimit = AppConfigDefaults.HistoryLimit,
+            UploadEnabled = true
+        };
+
+        var errors = config.Validate()
+            .Issues
+            .Select(static issue => issue.Message)
+            .ToList();
+
+        if (string.IsNullOrWhiteSpace(accessKey))
+        {
+            errors.Add("Redis access key is required.");
+        }
+
+        return new PreparedRedisConfigurationInput(config, accessKey, errors);
+    }
+
+    private sealed record PreparedRedisConfigurationInput(
+        AppConfig Config,
+        string RedisAccessKey,
+        IReadOnlyList<string> Errors);
+
+    private sealed class EphemeralRedisAccessKeySecretStore(string redisAccessKey) : ISecretStore
+    {
+        public ValueTask<string?> GetRedisAccessKeyAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<string?>(redisAccessKey);
+
+        public ValueTask SaveRedisAccessKeyAsync(
+            string accessKey,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public ValueTask DeleteRedisAccessKeyAsync(CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
 }

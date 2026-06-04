@@ -1,20 +1,26 @@
 using System.Drawing;
 using System.Windows.Forms;
 using UniversalClipboard.Configuration;
+using UniversalClipboard.Redis;
 using UniversalClipboard.Secrets;
 
 namespace UniversalClipboard;
 
 internal sealed class RedisConfigurationDialog : Form
 {
+    private static readonly TimeSpan ConnectionCheckTimeout = TimeSpan.FromSeconds(10);
     private readonly RedisConfigurationPresenter _presenter;
+    private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly TextBox _syncNamespaceTextBox;
     private readonly TextBox _redisEndpointTextBox;
     private readonly TextBox _redisAccessKeyTextBox;
     private readonly Button _populateFromConnectionStringButton;
     private readonly Label _statusLabel;
+    private readonly Button _checkReadButton;
+    private readonly Button _checkWriteButton;
     private readonly Button _saveButton;
     private readonly Button _cancelButton;
+    private bool _formClosed;
 
     public RedisConfigurationDialog(RedisConfigurationPresenter presenter)
     {
@@ -27,7 +33,7 @@ internal sealed class RedisConfigurationDialog : Form
         ShowIcon = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(560, 250);
+        ClientSize = new Size(640, 280);
         AutoScaleMode = AutoScaleMode.Dpi;
 
         _syncNamespaceTextBox = new TextBox
@@ -63,6 +69,16 @@ internal sealed class RedisConfigurationDialog : Form
             AutoSize = true,
             Text = "Save"
         };
+        _checkReadButton = new Button
+        {
+            AutoSize = true,
+            Text = "Check read"
+        };
+        _checkWriteButton = new Button
+        {
+            AutoSize = true,
+            Text = "Check write"
+        };
         _cancelButton = new Button
         {
             AutoSize = true,
@@ -71,6 +87,8 @@ internal sealed class RedisConfigurationDialog : Form
         };
 
         _saveButton.Click += SaveButton_Click;
+        _checkReadButton.Click += CheckReadButton_Click;
+        _checkWriteButton.Click += CheckWriteButton_Click;
         _populateFromConnectionStringButton.Click += PopulateFromConnectionStringButton_Click;
 
         AcceptButton = _saveButton;
@@ -82,6 +100,23 @@ internal sealed class RedisConfigurationDialog : Form
     {
         base.OnShown(e);
         await LoadExistingConfigAsync().ConfigureAwait(true);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _formClosed = true;
+        _lifetimeCancellation.Cancel();
+        base.OnFormClosed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _lifetimeCancellation.Dispose();
+        }
+
+        base.Dispose(disposing);
     }
 
     private Control BuildLayout()
@@ -120,6 +155,8 @@ internal sealed class RedisConfigurationDialog : Form
         };
         buttons.Controls.Add(_cancelButton);
         buttons.Controls.Add(_saveButton);
+        buttons.Controls.Add(_checkWriteButton);
+        buttons.Controls.Add(_checkReadButton);
         layout.Controls.Add(buttons, 0, 4);
         layout.SetColumnSpan(buttons, 2);
 
@@ -202,6 +239,20 @@ internal sealed class RedisConfigurationDialog : Form
         }
     }
 
+    private async void CheckReadButton_Click(object? sender, EventArgs e)
+    {
+        await CheckConnectionAsync(
+            static (presenter, input, cancellationToken) =>
+                presenter.CheckReadAsync(input, cancellationToken)).ConfigureAwait(true);
+    }
+
+    private async void CheckWriteButton_Click(object? sender, EventArgs e)
+    {
+        await CheckConnectionAsync(
+            static (presenter, input, cancellationToken) =>
+                presenter.CheckWriteAsync(input, cancellationToken)).ConfigureAwait(true);
+    }
+
     private void PopulateFromConnectionStringButton_Click(object? sender, EventArgs e)
     {
         var result = RedisConfigurationPresenter.PopulateFromConnectionString(
@@ -230,6 +281,65 @@ internal sealed class RedisConfigurationDialog : Form
         _statusLabel.Text = string.Join(Environment.NewLine, errors);
     }
 
+    private async Task CheckConnectionAsync(
+        Func<RedisConfigurationPresenter, RedisConfigurationInput, CancellationToken, ValueTask<RedisConnectionCheckResult>> checkAsync)
+    {
+        SetBusy(true);
+        try
+        {
+            using var timeoutCancellation = CancellationTokenSource
+                .CreateLinkedTokenSource(_lifetimeCancellation.Token);
+            timeoutCancellation.CancelAfter(ConnectionCheckTimeout);
+
+            var result = await checkAsync(
+                    _presenter,
+                    CurrentInput(),
+                    timeoutCancellation.Token)
+                .ConfigureAwait(true);
+
+            ShowConnectionCheckResult(result);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_formClosed)
+            {
+                _statusLabel.ForeColor = Color.Firebrick;
+                _statusLabel.Text = "Redis connection check timed out. Verify the endpoint and network access.";
+            }
+        }
+        catch
+        {
+            _statusLabel.ForeColor = Color.Firebrick;
+            _statusLabel.Text = "Redis connection check failed. Verify the endpoint, network access, TLS, and access key.";
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                SetBusy(false);
+            }
+        }
+    }
+
+    private RedisConfigurationInput CurrentInput() => new(
+        _syncNamespaceTextBox.Text,
+        _redisEndpointTextBox.Text,
+        _redisAccessKeyTextBox.Text);
+
+    private void ShowConnectionCheckResult(RedisConnectionCheckResult result)
+    {
+        if (!result.Succeeded)
+        {
+            ShowValidationErrors(result.Errors);
+            return;
+        }
+
+        _statusLabel.ForeColor = Color.ForestGreen;
+        _statusLabel.Text = result.Kind == RedisConnectionCheckKind.Read
+            ? $"Redis read check succeeded for {result.SafeEndpoint}. No clipboard content was read."
+            : $"Redis write check succeeded for {result.SafeEndpoint}. A temporary non-secret sorted-set probe was removed.";
+    }
+
     private void SetBusy(bool busy)
     {
         UseWaitCursor = busy;
@@ -237,6 +347,8 @@ internal sealed class RedisConfigurationDialog : Form
         _redisEndpointTextBox.Enabled = !busy;
         _redisAccessKeyTextBox.Enabled = !busy;
         _populateFromConnectionStringButton.Enabled = !busy;
+        _checkReadButton.Enabled = !busy;
+        _checkWriteButton.Enabled = !busy;
         _saveButton.Enabled = !busy;
         _cancelButton.Enabled = !busy;
     }

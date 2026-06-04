@@ -1,4 +1,5 @@
 using UniversalClipboard.Configuration;
+using UniversalClipboard.Redis;
 using UniversalClipboard.Secrets;
 using Xunit;
 
@@ -163,6 +164,106 @@ public sealed class RedisConfigurationPresenterTests
         Assert.DoesNotContain("stored-access-key", state.ToString());
     }
 
+    [Fact]
+    public async Task CheckReadAsyncAcceptsFullConnectionStringWithoutSavingConfigOrSecret()
+    {
+        var configStore = new FakeConfigStore();
+        var secretStore = new FakeSecretStore();
+        var checkClient = new FakeRedisConnectionCheckClient();
+        var presenter = new RedisConfigurationPresenter(configStore, secretStore, checkClient);
+
+        var result = await presenter.CheckReadAsync(new RedisConfigurationInput(
+            string.Empty,
+            "sample.redis.cache.windows.net:6380,password=connection-secret,ssl=True",
+            string.Empty));
+
+        Assert.True(result.Succeeded);
+        Assert.True(checkClient.ReadCalled);
+        Assert.False(checkClient.WriteCalled);
+        Assert.Equal("sample", checkClient.ReadSyncNamespace);
+        Assert.Equal(
+            "sample.redis.cache.windows.net:6380",
+            checkClient.ReadOptions?.Diagnostics.SafeEndpoint);
+        Assert.True(checkClient.ReadOptions?.ConfigurationOptions.Ssl);
+        Assert.False(checkClient.ReadOptions?.ConfigurationOptions.AllowAdmin);
+        Assert.Equal("connection-secret", checkClient.ReadOptions?.ConfigurationOptions.Password);
+        Assert.Null(configStore.SavedConfig);
+        Assert.Null(secretStore.SavedAccessKey);
+    }
+
+    [Fact]
+    public async Task CheckWriteAsyncUsesExplicitAccessKeyWithoutSavingConfigOrSecret()
+    {
+        var configStore = new FakeConfigStore();
+        var secretStore = new FakeSecretStore();
+        var checkClient = new FakeRedisConnectionCheckClient();
+        var presenter = new RedisConfigurationPresenter(configStore, secretStore, checkClient);
+
+        var result = await presenter.CheckWriteAsync(new RedisConfigurationInput(
+            "phase1a",
+            "sample.redis.cache.windows.net:6380,password=connection-secret,ssl=True",
+            "explicit-secret"));
+
+        Assert.True(result.Succeeded);
+        Assert.False(checkClient.ReadCalled);
+        Assert.True(checkClient.WriteCalled);
+        Assert.Equal("phase1a", checkClient.WriteSyncNamespace);
+        Assert.Equal(
+            "sample.redis.cache.windows.net:6380",
+            checkClient.WriteOptions?.Diagnostics.SafeEndpoint);
+        Assert.Equal("explicit-secret", checkClient.WriteOptions?.ConfigurationOptions.Password);
+        Assert.Null(configStore.SavedConfig);
+        Assert.Null(secretStore.SavedAccessKey);
+    }
+
+    [Fact]
+    public async Task CheckReadAsyncReturnsValidationErrorsBeforeConnecting()
+    {
+        var configStore = new FakeConfigStore();
+        var secretStore = new FakeSecretStore();
+        var checkClient = new FakeRedisConnectionCheckClient();
+        var presenter = new RedisConfigurationPresenter(configStore, secretStore, checkClient);
+
+        var result = await presenter.CheckReadAsync(new RedisConfigurationInput(
+            "phase1a",
+            "example.redis.cache.windows.net:6380",
+            " "));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Redis access key is required.", result.Errors);
+        Assert.False(checkClient.ReadCalled);
+        Assert.False(checkClient.WriteCalled);
+        Assert.Null(configStore.SavedConfig);
+        Assert.Null(secretStore.SavedAccessKey);
+    }
+
+    [Fact]
+    public async Task CheckWriteAsyncDoesNotLeakSecretBearingEndpointOrKeyInValidationErrors()
+    {
+        var secretStore = new FakeSecretStore();
+        var checkClient = new FakeRedisConnectionCheckClient();
+        var presenter = new RedisConfigurationPresenter(
+            new FakeConfigStore(),
+            secretStore,
+            checkClient);
+
+        var result = await presenter.CheckWriteAsync(new RedisConfigurationInput(
+            "phase1a",
+            "password=super-secret",
+            "stored-access-key"));
+
+        Assert.False(result.Succeeded);
+        Assert.All(result.Errors, error =>
+        {
+            Assert.DoesNotContain("super-secret", error);
+            Assert.DoesNotContain("stored-access-key", error);
+            Assert.DoesNotContain("password=super-secret", error, StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.False(checkClient.ReadCalled);
+        Assert.False(checkClient.WriteCalled);
+        Assert.Null(secretStore.SavedAccessKey);
+    }
+
     private static string CreateConfigPath()
     {
         return Path.Combine(
@@ -212,5 +313,46 @@ public sealed class RedisConfigurationPresenterTests
 
         public ValueTask DeleteRedisAccessKeyAsync(CancellationToken cancellationToken = default)
             => ValueTask.CompletedTask;
+    }
+
+    private sealed class FakeRedisConnectionCheckClient : IRedisConnectionCheckClient
+    {
+        public bool ReadCalled { get; private set; }
+
+        public bool WriteCalled { get; private set; }
+
+        public RedisConnectionOptions? ReadOptions { get; private set; }
+
+        public RedisConnectionOptions? WriteOptions { get; private set; }
+
+        public string? ReadSyncNamespace { get; private set; }
+
+        public string? WriteSyncNamespace { get; private set; }
+
+        public Task<RedisConnectionCheckResult> CheckReadAsync(
+            RedisConnectionOptions connectionOptions,
+            string syncNamespace,
+            CancellationToken cancellationToken = default)
+        {
+            ReadCalled = true;
+            ReadOptions = connectionOptions;
+            ReadSyncNamespace = syncNamespace;
+            return Task.FromResult(RedisConnectionCheckResult.Successful(
+                RedisConnectionCheckKind.Read,
+                connectionOptions.Diagnostics.SafeEndpoint));
+        }
+
+        public Task<RedisConnectionCheckResult> CheckWriteAsync(
+            RedisConnectionOptions connectionOptions,
+            string syncNamespace,
+            CancellationToken cancellationToken = default)
+        {
+            WriteCalled = true;
+            WriteOptions = connectionOptions;
+            WriteSyncNamespace = syncNamespace;
+            return Task.FromResult(RedisConnectionCheckResult.Successful(
+                RedisConnectionCheckKind.Write,
+                connectionOptions.Diagnostics.SafeEndpoint));
+        }
     }
 }
