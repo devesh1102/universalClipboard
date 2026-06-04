@@ -1,0 +1,32 @@
+# Build outputs
+bin/
+obj/
+
+# Visual Studio / VS Code local state
+.vs/
+.vscode/
+
+# User/local app artifacts
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Test results and coverage
+TestResults/
+coverage/
+*.coverage
+*.coveragexml
+
+# Logs and temp files
+*.log
+*.tmp
+*.temp
+
+# Local secrets/config
+*.secret
+*.secrets
+*.key
+*.pem
+*.pfx
+*.p12
