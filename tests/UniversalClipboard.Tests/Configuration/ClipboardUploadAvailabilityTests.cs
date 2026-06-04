@@ -41,13 +41,29 @@ public sealed class ClipboardUploadAvailabilityTests
     {
         var availability = ClipboardUploadAvailability.Evaluate(
             EnabledConfig() with { UploadEnabled = false },
+            hasRedisAccessKey: true);
+
+        AssertAvailability(
+            availability,
+            AppStatusState.Paused,
+            ClipboardUploadSkipReason.AppPaused,
+            canUpload: false,
+            canReadFromRedis: true);
+    }
+
+    [Fact]
+    public void EvaluateReturnsPausedWithoutReadWhenUploadIsDisabledAndSecretIsMissing()
+    {
+        var availability = ClipboardUploadAvailability.Evaluate(
+            EnabledConfig() with { UploadEnabled = false },
             hasRedisAccessKey: false);
 
         AssertAvailability(
             availability,
             AppStatusState.Paused,
             ClipboardUploadSkipReason.AppPaused,
-            canUpload: false);
+            canUpload: false,
+            canReadFromRedis: false);
     }
 
     [Fact]
@@ -61,7 +77,8 @@ public sealed class ClipboardUploadAvailabilityTests
             availability,
             AppStatusState.Ready,
             expectedSkipReason: null,
-            canUpload: true);
+            canUpload: true,
+            canReadFromRedis: true);
         Assert.True(availability.ShouldMonitorClipboard);
     }
 
@@ -90,11 +107,13 @@ public sealed class ClipboardUploadAvailabilityTests
         ClipboardUploadAvailability availability,
         AppStatusState expectedState,
         ClipboardUploadSkipReason? expectedSkipReason,
-        bool canUpload)
+        bool canUpload,
+        bool? canReadFromRedis = null)
     {
         Assert.Equal(expectedState, availability.StatusState);
         Assert.Equal(expectedSkipReason, availability.SkipReason);
         Assert.Equal(canUpload, availability.CanUpload);
+        Assert.Equal(canReadFromRedis ?? canUpload, availability.CanReadFromRedis);
         Assert.Equal(canUpload, availability.ShouldMonitorClipboard);
     }
 }

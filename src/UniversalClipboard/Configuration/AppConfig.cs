@@ -12,6 +12,8 @@ public sealed record AppConfig
 
     public int HistoryLimit { get; init; } = AppConfigDefaults.HistoryLimit;
 
+    public string HistoryHotkey { get; init; } = AppConfigDefaults.HistoryHotkey;
+
     public bool UploadEnabled { get; init; } = AppConfigDefaults.UploadEnabled;
 
     public AppConfigValidationResult Validate()

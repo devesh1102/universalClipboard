@@ -13,6 +13,8 @@ public sealed class AppConfigTests
 
         Assert.Equal(64 * 1024, config.MaxTextBytes);
         Assert.Equal(100, config.HistoryLimit);
+        Assert.Equal(20, AppConfigDefaults.HistoryPickerLimit);
+        Assert.Equal("Alt+V", config.HistoryHotkey);
         Assert.False(config.UploadEnabled);
     }
 
@@ -173,6 +175,7 @@ public sealed class AppConfigTests
             RedisEndpoint = "example.redis.cache.windows.net:6380",
             MaxTextBytes = 1024,
             HistoryLimit = 10,
+            HistoryHotkey = "Ctrl+Shift+V",
             UploadEnabled = true
         };
 
@@ -183,6 +186,7 @@ public sealed class AppConfigTests
         Assert.Contains("\"redisEndpoint\"", json);
         Assert.Contains("\"maxTextBytes\"", json);
         Assert.Contains("\"historyLimit\"", json);
+        Assert.Contains("\"historyHotkey\"", json);
         Assert.Contains("\"uploadEnabled\"", json);
         Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("accessKey", json, StringComparison.OrdinalIgnoreCase);
@@ -209,6 +213,30 @@ public sealed class AppConfigTests
         Assert.NotNull(config);
         Assert.Equal(AppConfigDefaults.MaxTextBytes, config.MaxTextBytes);
         Assert.Equal(AppConfigDefaults.HistoryLimit, config.HistoryLimit);
+        Assert.Equal(AppConfigDefaults.HistoryHotkey, config.HistoryHotkey);
+    }
+
+    [Fact]
+    public async Task LoadDoesNotRejectHandEditedInvalidHistoryHotkey()
+    {
+        var configPath = CreateConfigPath();
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        await File.WriteAllTextAsync(
+            configPath,
+            """
+            {
+              "syncNamespace": "dev",
+              "redisEndpoint": "example.redis.cache.windows.net:6380",
+              "historyHotkey": "V",
+              "uploadEnabled": true
+            }
+            """);
+
+        var config = await new JsonAppConfigStore(configPath).LoadAsync();
+
+        Assert.NotNull(config);
+        Assert.Equal("V", config.HistoryHotkey);
+        Assert.True(config.Validate().IsValid);
     }
 
     [Fact]

@@ -4,6 +4,8 @@ using System.Windows.Forms;
 using UniversalClipboard.Clipboard;
 using UniversalClipboard.Configuration;
 using UniversalClipboard.Hashing;
+using UniversalClipboard.Hotkeys;
+using UniversalClipboard.Pasting;
 using UniversalClipboard.Redis;
 using UniversalClipboard.Secrets;
 using UniversalClipboard.Status;
@@ -21,11 +23,20 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly IClock _clock;
     private readonly InMemoryAppStatusStore _statusStore;
     private readonly IClipboardUploadOrchestrator _uploadOrchestrator;
+    private readonly IClipboardPasteOrchestrator _pasteOrchestrator;
+    private readonly IClipboardTextWriter _clipboardTextWriter;
+    private readonly ClipboardUploadSuppressionTracker _uploadSuppressionTracker;
+    private readonly GlobalHotkey _historyHotkey;
     private readonly CancellationTokenSource _shutdownCancellation = new();
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _statusMenuItem;
+    private readonly ToolStripMenuItem _openHistoryMenuItem;
+    private readonly ToolStripMenuItem _configureHotkeyMenuItem;
     private readonly ToolStripMenuItem _pauseResumeUploadsMenuItem;
+    private ClipboardHistoryPickerForm? _historyPickerForm;
     private bool _clipboardUploadReady;
+    private bool _redisReadReady;
+    private bool _historyLoadInProgress;
 
     public TrayApplicationContext()
     {
@@ -35,6 +46,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _appConfigStore = new JsonAppConfigStore();
         _secretStore = new WindowsSecretStore();
         _clock = new SystemClock();
+        var hashProvider = new Sha256ClipHashProvider();
         _statusStore = new InMemoryAppStatusStore(
             SafeStatusUpdate.ForState(AppStatusState.NotConfigured, _clock.UtcNow));
         _uploadOrchestrator = new ClipboardUploadOrchestrator(
@@ -42,15 +54,32 @@ internal sealed class TrayApplicationContext : ApplicationContext
             new RedisConnectionOptionsFactory(_secretStore),
             new RedisClipUploadClient(),
             new InMemoryClipboardUploadDeduplicationTracker(),
-            new Sha256ClipHashProvider(),
+            hashProvider,
             new TimestampClipIdGenerator(),
             _clock,
             _statusStore);
+        _pasteOrchestrator = new ClipboardPasteOrchestrator(
+            _appConfigStore,
+            new RedisConnectionOptionsFactory(_secretStore),
+            new RedisClipReadClient());
+        _clipboardTextWriter = new WinFormsClipboardTextWriter(_shellForm);
+        _uploadSuppressionTracker = new ClipboardUploadSuppressionTracker(hashProvider, _clock);
+        _historyHotkey = new GlobalHotkey(_shellForm);
+        _historyHotkey.Pressed += (_, _) => OpenClipboardHistoryAtCursor();
+        _historyHotkey.Register(AppConfigDefaults.HistoryHotkey);
         _clipboardMonitor.TextAvailable += OnClipboardTextAvailable;
         _statusMenuItem = new ToolStripMenuItem(
             TrayStatusFormatter.FormatMenuText(_statusStore.Current),
             null,
             (_, _) => ShowStatus());
+        _openHistoryMenuItem = new ToolStripMenuItem(
+            "Open clipboard history",
+            null,
+            (_, _) => OpenClipboardHistoryAtCursor());
+        _configureHotkeyMenuItem = new ToolStripMenuItem(
+            $"Configure hotkey... ({AppConfigDefaults.HistoryHotkey})",
+            null,
+            (_, _) => ShowHotkeyConfigurationDialog());
         _pauseResumeUploadsMenuItem = new ToolStripMenuItem(
             "Resume uploads",
             null,
@@ -69,11 +98,32 @@ internal sealed class TrayApplicationContext : ApplicationContext
         QueueConfigurationRefresh();
     }
 
+    private async ValueTask<string> LoadHistoryHotkeyTextAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var config = await _appConfigStore
+                .LoadAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return KeyboardHotkey.NormalizeOrDefault(config?.HistoryHotkey);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return AppConfigDefaults.HistoryHotkey;
+        }
+    }
+
     private ContextMenuStrip BuildContextMenu()
     {
         var menu = new ContextMenuStrip();
         menu.Items.Add(_statusMenuItem);
         menu.Items.Add("Configure Redis...", null, (_, _) => ShowConfigurationDialog());
+        menu.Items.Add(_openHistoryMenuItem);
+        menu.Items.Add(_configureHotkeyMenuItem);
         menu.Items.Add(_pauseResumeUploadsMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
@@ -101,6 +151,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void ShowHotkeyConfigurationDialog()
+    {
+        using var dialog = new HotkeyConfigurationDialog(_appConfigStore);
+        if (dialog.ShowDialog(_shellForm) == DialogResult.OK)
+        {
+            QueueConfigurationRefresh();
+        }
+    }
+
     private async ValueTask<string> CreateStatusTextAsync()
     {
         await ValueTask.CompletedTask;
@@ -114,6 +173,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void OnClipboardTextAvailable(object? sender, ClipboardTextChangedEventArgs e)
     {
+        if (_uploadSuppressionTracker.ShouldSuppress(e.Candidate))
+        {
+            return;
+        }
+
         if (!_clipboardUploadReady)
         {
             return;
@@ -132,6 +196,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 .ConfigureAwait(false);
 
             ReportAndApplyAvailability(availability);
+            var hotkeyText = await LoadHistoryHotkeyTextAsync(_shutdownCancellation.Token)
+                .ConfigureAwait(false);
+            RegisterHistoryHotkeyOnUiThread(hotkeyText);
         }
         catch (OperationCanceledException)
         {
@@ -139,6 +206,92 @@ internal sealed class TrayApplicationContext : ApplicationContext
         catch
         {
             ReportSafeFailure();
+        }
+    }
+
+    private async void OpenClipboardHistoryAtCursor()
+    {
+        if (_historyPickerForm is { IsDisposed: false })
+        {
+            _historyPickerForm.ShowAtCursor(_shellForm);
+            return;
+        }
+
+        if (_historyLoadInProgress)
+        {
+            return;
+        }
+
+        _historyLoadInProgress = true;
+        UpdateOpenHistoryMenuItem();
+        var picker = new ClipboardHistoryPickerForm();
+        _historyPickerForm = picker;
+        picker.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_historyPickerForm, picker))
+            {
+                _historyPickerForm = null;
+            }
+        };
+        picker.ItemSelected += HistoryPicker_ItemSelected;
+        picker.ShowAtCursor(_shellForm);
+        picker.ShowLoading();
+
+        try
+        {
+            var readResult = await _pasteOrchestrator
+                .ReadRecentAsync(AppConfigDefaults.HistoryPickerLimit, _shutdownCancellation.Token)
+                .ConfigureAwait(true);
+
+            if (!picker.IsDisposed)
+            {
+                picker.ShowResult(readResult);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            if (!picker.IsDisposed)
+            {
+                picker.ShowResult(ClipboardHistoryReadResult.Failed(ClipboardPasteFailureReason.Unknown));
+            }
+        }
+        finally
+        {
+            _historyLoadInProgress = false;
+            UpdateOpenHistoryMenuItem();
+        }
+    }
+
+    private async void HistoryPicker_ItemSelected(
+        object? sender,
+        ClipboardHistoryItemSelectedEventArgs e)
+    {
+        var picker = sender as ClipboardHistoryPickerForm;
+        _uploadSuppressionTracker.SuppressText(e.Item.Text);
+        try
+        {
+            var writeResult = await _clipboardTextWriter
+                .TryWriteTextAsync(e.Item.Text, _shutdownCancellation.Token)
+                .ConfigureAwait(true);
+            if (!writeResult.Succeeded)
+            {
+                _uploadSuppressionTracker.Clear();
+                picker?.ShowClipboardWriteFailure();
+                return;
+            }
+
+            picker?.Close();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            _uploadSuppressionTracker.Clear();
+            picker?.ShowClipboardWriteFailure();
         }
     }
 
@@ -161,27 +314,36 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return ClipboardUploadAvailability.Evaluate(config: null, hasRedisAccessKey: false);
         }
 
-        var hasRedisAccessKey = false;
-        if (config is not null && config.UploadEnabled && config.Validate().IsValid)
-        {
-            try
-            {
-                var accessKey = await _secretStore
-                    .GetRedisAccessKeyAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                hasRedisAccessKey = !string.IsNullOrWhiteSpace(accessKey);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch
-            {
-                hasRedisAccessKey = false;
-            }
-        }
+        var hasRedisAccessKey = await HasRedisAccessKeyAsync(config, cancellationToken)
+            .ConfigureAwait(false);
 
         return ClipboardUploadAvailability.Evaluate(config, hasRedisAccessKey);
+    }
+
+    private async ValueTask<bool> HasRedisAccessKeyAsync(
+        AppConfig? config,
+        CancellationToken cancellationToken)
+    {
+        if (config is null || !config.Validate().IsValid)
+        {
+            return false;
+        }
+
+        try
+        {
+            var accessKey = await _secretStore
+                .GetRedisAccessKeyAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return !string.IsNullOrWhiteSpace(accessKey);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private async void TogglePauseResumeUploads()
@@ -226,8 +388,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 .SaveAsync(pausedConfig, _shutdownCancellation.Token)
                 .ConfigureAwait(true);
 
+            var hasRedisAccessKey = await HasRedisAccessKeyAsync(
+                    pausedConfig,
+                    _shutdownCancellation.Token)
+                .ConfigureAwait(true);
             ReportAndApplyAvailability(
-                ClipboardUploadAvailability.Evaluate(pausedConfig, hasRedisAccessKey: false));
+                ClipboardUploadAvailability.Evaluate(pausedConfig, hasRedisAccessKey));
         }
         catch (OperationCanceledException)
         {
@@ -396,6 +562,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void ApplyAvailability(ClipboardUploadAvailability availability)
     {
         _clipboardUploadReady = availability.CanUpload;
+        _redisReadReady = availability.CanReadFromRedis;
 
         if (availability.ShouldMonitorClipboard)
         {
@@ -424,6 +591,48 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _pauseResumeUploadsMenuItem.Text = _clipboardUploadReady
             ? "Pause uploads"
             : "Resume uploads";
+        UpdateOpenHistoryMenuItem();
+    }
+
+    private void UpdateOpenHistoryMenuItem()
+    {
+        _openHistoryMenuItem.Enabled = !_historyLoadInProgress
+            && !_shutdownCancellation.IsCancellationRequested;
+        _openHistoryMenuItem.Text = _historyLoadInProgress
+            ? "Opening clipboard history..."
+            : "Open clipboard history";
+    }
+
+    private void RegisterHistoryHotkeyOnUiThread(string hotkeyText)
+    {
+        if (_shellForm.IsDisposed)
+        {
+            return;
+        }
+
+        if (_shellForm.InvokeRequired)
+        {
+            try
+            {
+                _shellForm.BeginInvoke((Action)(() => RegisterHistoryHotkey(hotkeyText)));
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            return;
+        }
+
+        RegisterHistoryHotkey(hotkeyText);
+    }
+
+    private void RegisterHistoryHotkey(string hotkeyText)
+    {
+        _historyHotkey.Register(hotkeyText);
+        var registeredHotkey = string.IsNullOrWhiteSpace(_historyHotkey.RegisteredHotkeyText)
+            ? "not registered"
+            : _historyHotkey.RegisteredHotkeyText;
+        _configureHotkeyMenuItem.Text = $"Configure hotkey... ({registeredHotkey})";
     }
 
     protected override void ExitThreadCore()
@@ -432,6 +641,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _statusStore.Report(SafeStatusUpdate.ForState(AppStatusState.Exiting, _clock.UtcNow));
         _statusStore.StatusChanged -= OnStatusChanged;
         _clipboardMonitor.TextAvailable -= OnClipboardTextAvailable;
+        _historyHotkey.Dispose();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _clipboardMonitor.Dispose();

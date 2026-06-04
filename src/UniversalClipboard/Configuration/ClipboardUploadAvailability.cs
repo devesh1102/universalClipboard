@@ -6,7 +6,8 @@ namespace UniversalClipboard.Configuration;
 internal sealed record ClipboardUploadAvailability(
     AppStatusState StatusState,
     ClipboardUploadSkipReason? SkipReason,
-    string? RedisEndpoint)
+    string? RedisEndpoint,
+    bool CanReadFromRedis)
 {
     public bool CanUpload => StatusState == AppStatusState.Ready;
 
@@ -21,7 +22,8 @@ internal sealed record ClipboardUploadAvailability(
             return new ClipboardUploadAvailability(
                 AppStatusState.NotConfigured,
                 ClipboardUploadSkipReason.NotConfigured,
-                RedisEndpoint: null);
+                RedisEndpoint: null,
+                CanReadFromRedis: false);
         }
 
         var validation = config.Validate();
@@ -30,7 +32,17 @@ internal sealed record ClipboardUploadAvailability(
             return new ClipboardUploadAvailability(
                 AppStatusState.NotConfigured,
                 ClipboardUploadSkipReason.NotConfigured,
-                config.RedisEndpoint);
+                config.RedisEndpoint,
+                CanReadFromRedis: false);
+        }
+
+        if (!hasRedisAccessKey)
+        {
+            return new ClipboardUploadAvailability(
+                config.UploadEnabled ? AppStatusState.NotConfigured : AppStatusState.Paused,
+                config.UploadEnabled ? ClipboardUploadSkipReason.MissingSecret : ClipboardUploadSkipReason.AppPaused,
+                config.RedisEndpoint,
+                CanReadFromRedis: false);
         }
 
         if (!config.UploadEnabled)
@@ -38,20 +50,14 @@ internal sealed record ClipboardUploadAvailability(
             return new ClipboardUploadAvailability(
                 AppStatusState.Paused,
                 ClipboardUploadSkipReason.AppPaused,
-                config.RedisEndpoint);
-        }
-
-        if (!hasRedisAccessKey)
-        {
-            return new ClipboardUploadAvailability(
-                AppStatusState.NotConfigured,
-                ClipboardUploadSkipReason.MissingSecret,
-                config.RedisEndpoint);
+                config.RedisEndpoint,
+                CanReadFromRedis: true);
         }
 
         return new ClipboardUploadAvailability(
             AppStatusState.Ready,
             SkipReason: null,
-            config.RedisEndpoint);
+            config.RedisEndpoint,
+            CanReadFromRedis: true);
     }
 }

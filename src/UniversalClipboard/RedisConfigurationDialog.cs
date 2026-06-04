@@ -14,6 +14,7 @@ internal sealed class RedisConfigurationDialog : Form
     private readonly TextBox _syncNamespaceTextBox;
     private readonly TextBox _redisEndpointTextBox;
     private readonly TextBox _redisAccessKeyTextBox;
+    private readonly TextBox _historyHotkeyTextBox;
     private readonly Button _populateFromConnectionStringButton;
     private readonly Label _statusLabel;
     private readonly Button _checkReadButton;
@@ -33,7 +34,7 @@ internal sealed class RedisConfigurationDialog : Form
         ShowIcon = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(640, 280);
+        ClientSize = new Size(640, 320);
         AutoScaleMode = AutoScaleMode.Dpi;
 
         _syncNamespaceTextBox = new TextBox
@@ -51,6 +52,11 @@ internal sealed class RedisConfigurationDialog : Form
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
             PlaceholderText = "Redis access key",
             UseSystemPasswordChar = true
+        };
+        _historyHotkeyTextBox = new TextBox
+        {
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            PlaceholderText = AppConfigDefaults.HistoryHotkey
         };
         _populateFromConnectionStringButton = new Button
         {
@@ -126,11 +132,12 @@ internal sealed class RedisConfigurationDialog : Form
             ColumnCount = 2,
             Dock = DockStyle.Fill,
             Padding = new Padding(12),
-            RowCount = 5
+            RowCount = 6
         };
 
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
@@ -143,7 +150,9 @@ internal sealed class RedisConfigurationDialog : Form
         layout.Controls.Add(BuildEndpointInput(), 1, 1);
         layout.Controls.Add(CreateFieldLabel("Redis access key"), 0, 2);
         layout.Controls.Add(_redisAccessKeyTextBox, 1, 2);
-        layout.Controls.Add(_statusLabel, 0, 3);
+        layout.Controls.Add(CreateFieldLabel("History hotkey"), 0, 3);
+        layout.Controls.Add(_historyHotkeyTextBox, 1, 3);
+        layout.Controls.Add(_statusLabel, 0, 4);
         layout.SetColumnSpan(_statusLabel, 2);
 
         var buttons = new FlowLayoutPanel
@@ -157,7 +166,7 @@ internal sealed class RedisConfigurationDialog : Form
         buttons.Controls.Add(_saveButton);
         buttons.Controls.Add(_checkWriteButton);
         buttons.Controls.Add(_checkReadButton);
-        layout.Controls.Add(buttons, 0, 4);
+        layout.Controls.Add(buttons, 0, 5);
         layout.SetColumnSpan(buttons, 2);
 
         return layout;
@@ -171,6 +180,7 @@ internal sealed class RedisConfigurationDialog : Form
             var state = await _presenter.LoadAsync().ConfigureAwait(true);
             _syncNamespaceTextBox.Text = state.SyncNamespace;
             _redisEndpointTextBox.Text = state.RedisEndpoint;
+            _historyHotkeyTextBox.Text = state.HistoryHotkey;
             _statusLabel.ForeColor = SystemColors.ControlText;
             _statusLabel.Text = string.IsNullOrWhiteSpace(state.SyncNamespace)
                 ? "Paste a full Redis connection string into the endpoint field and click Populate, or enter endpoint and key separately. The access key is stored securely and never written to JSON."
@@ -195,7 +205,8 @@ internal sealed class RedisConfigurationDialog : Form
             var result = await _presenter.SaveAsync(new RedisConfigurationInput(
                 _syncNamespaceTextBox.Text,
                 _redisEndpointTextBox.Text,
-                _redisAccessKeyTextBox.Text)).ConfigureAwait(true);
+                _redisAccessKeyTextBox.Text,
+                _historyHotkeyTextBox.Text)).ConfigureAwait(true);
 
             if (!result.Succeeded)
             {
@@ -324,7 +335,8 @@ internal sealed class RedisConfigurationDialog : Form
     private RedisConfigurationInput CurrentInput() => new(
         _syncNamespaceTextBox.Text,
         _redisEndpointTextBox.Text,
-        _redisAccessKeyTextBox.Text);
+        _redisAccessKeyTextBox.Text,
+        _historyHotkeyTextBox.Text);
 
     private void ShowConnectionCheckResult(RedisConnectionCheckResult result)
     {
@@ -346,6 +358,7 @@ internal sealed class RedisConfigurationDialog : Form
         _syncNamespaceTextBox.Enabled = !busy;
         _redisEndpointTextBox.Enabled = !busy;
         _redisAccessKeyTextBox.Enabled = !busy;
+        _historyHotkeyTextBox.Enabled = !busy;
         _populateFromConnectionStringButton.Enabled = !busy;
         _checkReadButton.Enabled = !busy;
         _checkWriteButton.Enabled = !busy;

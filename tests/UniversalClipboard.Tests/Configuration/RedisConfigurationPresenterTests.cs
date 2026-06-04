@@ -32,6 +32,7 @@ public sealed class RedisConfigurationPresenterTests
         Assert.NotNull(savedConfig);
         Assert.Equal("phase1a", savedConfig.SyncNamespace);
         Assert.Equal("example.redis.cache.windows.net:6380", savedConfig.RedisEndpoint);
+        Assert.Equal(AppConfigDefaults.HistoryHotkey, savedConfig.HistoryHotkey);
         Assert.True(savedConfig.UploadEnabled);
         Assert.Equal(AppConfigDefaults.MaxTextBytes, savedConfig.MaxTextBytes);
         Assert.Equal(AppConfigDefaults.HistoryLimit, savedConfig.HistoryLimit);
@@ -72,6 +73,42 @@ public sealed class RedisConfigurationPresenterTests
         Assert.Equal("phase1a", configStore.SavedConfig?.SyncNamespace);
         Assert.Equal("sample.redis.cache.windows.net:6380", configStore.SavedConfig?.RedisEndpoint);
         Assert.Equal("explicit-secret", secretStore.SavedAccessKey);
+    }
+
+    [Fact]
+    public async Task SaveAsyncStoresConfiguredHistoryHotkey()
+    {
+        var configStore = new FakeConfigStore();
+        var secretStore = new FakeSecretStore();
+        var presenter = new RedisConfigurationPresenter(configStore, secretStore);
+
+        var result = await presenter.SaveAsync(new RedisConfigurationInput(
+            "phase1a",
+            "sample.redis.cache.windows.net:6380",
+            "secret",
+            "Ctrl+Shift+V"));
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("Ctrl+Shift+V", configStore.SavedConfig?.HistoryHotkey);
+    }
+
+    [Fact]
+    public async Task SaveAsyncRejectsInvalidHistoryHotkeyWithoutSaving()
+    {
+        var configStore = new FakeConfigStore();
+        var secretStore = new FakeSecretStore();
+        var presenter = new RedisConfigurationPresenter(configStore, secretStore);
+
+        var result = await presenter.SaveAsync(new RedisConfigurationInput(
+            "phase1a",
+            "sample.redis.cache.windows.net:6380",
+            "secret",
+            "V"));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Errors, error => error.Contains("History hotkey", StringComparison.Ordinal));
+        Assert.Null(configStore.SavedConfig);
+        Assert.Null(secretStore.SavedAccessKey);
     }
 
     [Fact]
@@ -161,6 +198,7 @@ public sealed class RedisConfigurationPresenterTests
 
         Assert.Equal("phase1a", state.SyncNamespace);
         Assert.Equal("example.redis.cache.windows.net:6380", state.RedisEndpoint);
+        Assert.Equal(AppConfigDefaults.HistoryHotkey, state.HistoryHotkey);
         Assert.DoesNotContain("stored-access-key", state.ToString());
     }
 

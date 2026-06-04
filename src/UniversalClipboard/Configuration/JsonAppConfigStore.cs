@@ -128,6 +128,8 @@ public sealed class JsonAppConfigStore : IAppConfigStore
 
         public int HistoryLimit { get; init; } = AppConfigDefaults.HistoryLimit;
 
+        public string HistoryHotkey { get; init; } = AppConfigDefaults.HistoryHotkey;
+
         public bool UploadEnabled { get; init; } = AppConfigDefaults.UploadEnabled;
 
         public static AppConfigDocument FromConfig(AppConfig config) => new()
@@ -136,6 +138,7 @@ public sealed class JsonAppConfigStore : IAppConfigStore
             RedisEndpoint = config.RedisEndpoint,
             MaxTextBytes = config.MaxTextBytes,
             HistoryLimit = config.HistoryLimit,
+            HistoryHotkey = config.HistoryHotkey,
             UploadEnabled = config.UploadEnabled
         };
 
@@ -145,6 +148,7 @@ public sealed class JsonAppConfigStore : IAppConfigStore
             RedisEndpoint = RedisEndpoint,
             MaxTextBytes = MaxTextBytes,
             HistoryLimit = HistoryLimit,
+            HistoryHotkey = HistoryHotkey,
             UploadEnabled = UploadEnabled
         };
     }

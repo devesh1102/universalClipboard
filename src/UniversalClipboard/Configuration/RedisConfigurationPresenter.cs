@@ -1,12 +1,14 @@
 using UniversalClipboard.Redis;
 using UniversalClipboard.Secrets;
+using UniversalClipboard.Hotkeys;
 
 namespace UniversalClipboard.Configuration;
 
 public sealed record RedisConfigurationInput(
     string SyncNamespace,
     string RedisEndpoint,
-    string RedisAccessKey);
+    string RedisAccessKey,
+    string HistoryHotkey = AppConfigDefaults.HistoryHotkey);
 
 public sealed record RedisConnectionStringPopulateResult(
     bool Succeeded,
@@ -27,9 +29,11 @@ public sealed record RedisConnectionStringPopulateResult(
 
 public sealed record RedisConfigurationDialogState(
     string SyncNamespace,
-    string RedisEndpoint)
+    string RedisEndpoint,
+    string HistoryHotkey)
 {
-    public static RedisConfigurationDialogState Empty { get; } = new(string.Empty, string.Empty);
+    public static RedisConfigurationDialogState Empty { get; } =
+        new(string.Empty, string.Empty, AppConfigDefaults.HistoryHotkey);
 }
 
 public sealed class RedisConfigurationSaveResult
@@ -80,7 +84,10 @@ public sealed class RedisConfigurationPresenter
         var config = await _configStore.LoadAsync(cancellationToken).ConfigureAwait(false);
         return config is null
             ? RedisConfigurationDialogState.Empty
-            : new RedisConfigurationDialogState(config.SyncNamespace, config.RedisEndpoint);
+            : new RedisConfigurationDialogState(
+                config.SyncNamespace,
+                config.RedisEndpoint,
+                KeyboardHotkey.NormalizeOrDefault(config.HistoryHotkey));
     }
 
     public async ValueTask<RedisConfigurationSaveResult> SaveAsync(
@@ -198,6 +205,7 @@ public sealed class RedisConfigurationPresenter
         var normalizedEndpoint = Normalize(input.RedisEndpoint);
         var accessKey = Normalize(input.RedisAccessKey);
         var syncNamespace = Normalize(input.SyncNamespace);
+        var historyHotkey = KeyboardHotkey.NormalizeOrDefault(input.HistoryHotkey);
 
         if (RedisEndpointConfiguration.TryParseConnectionString(
                 normalizedEndpoint,
@@ -223,6 +231,7 @@ public sealed class RedisConfigurationPresenter
             RedisEndpoint = normalizedEndpoint,
             MaxTextBytes = AppConfigDefaults.MaxTextBytes,
             HistoryLimit = AppConfigDefaults.HistoryLimit,
+            HistoryHotkey = historyHotkey,
             UploadEnabled = true
         };
 
@@ -234,6 +243,11 @@ public sealed class RedisConfigurationPresenter
         if (string.IsNullOrWhiteSpace(accessKey))
         {
             errors.Add("Redis access key is required.");
+        }
+
+        if (!KeyboardHotkey.TryParse(input.HistoryHotkey, out _))
+        {
+            errors.Add("History hotkey must include at least one modifier and one key, for example Alt+V.");
         }
 
         return new PreparedRedisConfigurationInput(config, accessKey, errors);
