@@ -8,9 +8,9 @@ namespace UniversalClipboard;
 
 internal sealed class ClipboardHistoryPickerForm : Form
 {
-    private static readonly Color WindowBackground = Color.FromArgb(24, 24, 27);
-    private static readonly Color PanelBackground = Color.FromArgb(32, 32, 36);
-    private static readonly Color CardBackground = Color.FromArgb(39, 39, 42);
+    private static readonly Color WindowBackground = Color.FromArgb(6, 6, 8);
+    private static readonly Color PanelBackground = Color.FromArgb(12, 12, 16);
+    private static readonly Color CardBackground = Color.FromArgb(18, 18, 23);
     private static readonly Color CardSelectedBackground = Color.FromArgb(37, 99, 235);
     private static readonly Color PrimaryText = Color.FromArgb(244, 244, 245);
     private static readonly Color SecondaryText = Color.FromArgb(161, 161, 170);
@@ -38,6 +38,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
         BackColor = WindowBackground;
         ForeColor = PrimaryText;
         Font = new Font("Segoe UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
+        Opacity = 0.94D;
         DoubleBuffered = true;
 
         var headerPanel = new Panel
@@ -194,7 +195,14 @@ internal sealed class ClipboardHistoryPickerForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        ApplyNativeDarkMode();
         BringPickerToFront();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyNativeDarkMode();
     }
 
     protected override void OnDeactivate(EventArgs e)
@@ -361,6 +369,32 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
     private void SetStatus(string text) => _statusLabel.Text = text;
 
+    private void ApplyNativeDarkMode()
+    {
+        if (!IsHandleCreated)
+        {
+            return;
+        }
+
+        var enabled = 1;
+        _ = DwmSetWindowAttribute(
+            Handle,
+            DwmWindowAttributeUseImmersiveDarkMode,
+            ref enabled,
+            Marshal.SizeOf<int>());
+        _ = SetWindowTheme(Handle, DarkModeExplorerTheme, null);
+
+        if (_itemsListBox.IsHandleCreated)
+        {
+            _ = SetWindowTheme(_itemsListBox.Handle, DarkModeExplorerTheme, null);
+        }
+
+        if (_searchTextBox.IsHandleCreated)
+        {
+            _ = SetWindowTheme(_searchTextBox.Handle, DarkModeExplorerTheme, null);
+        }
+    }
+
     private void BringPickerToFront()
     {
         TopMost = true;
@@ -419,6 +453,22 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private const int DwmWindowAttributeUseImmersiveDarkMode = 20;
+    private const string DarkModeExplorerTheme = "DarkMode_Explorer";
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(
+        IntPtr hwnd,
+        int dwAttribute,
+        ref int pvAttribute,
+        int cbAttribute);
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetWindowTheme(
+        IntPtr hwnd,
+        string? pszSubAppName,
+        string? pszSubIdList);
 
     private sealed class PickerItem
     {

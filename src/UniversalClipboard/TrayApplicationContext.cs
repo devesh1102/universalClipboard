@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Security;
 using System.Windows.Forms;
 using UniversalClipboard.Clipboard;
 using UniversalClipboard.Configuration;
@@ -29,6 +30,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ClipboardUploadSuppressionTracker _uploadSuppressionTracker;
     private readonly GlobalHotkey _historyHotkey;
     private readonly IForegroundPasteTarget _foregroundPasteTarget;
+    private readonly IStartupRegistration _startupRegistration;
     private readonly CancellationTokenSource _shutdownCancellation = new();
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _writeStatusMenuItem;
@@ -37,6 +39,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _refreshHistoryMenuItem;
     private readonly ToolStripMenuItem _configureHotkeyMenuItem;
     private readonly ToolStripMenuItem _pauseResumeUploadsMenuItem;
+    private readonly ToolStripMenuItem _startWithWindowsMenuItem;
     private ClipboardHistoryPickerForm? _historyPickerForm;
     private ForegroundWindowTarget _historyPasteTarget = ForegroundWindowTarget.None;
     private ClipboardHistoryReadResult? _lastHistoryRefreshResult;
@@ -75,6 +78,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _uploadSuppressionTracker = new ClipboardUploadSuppressionTracker(hashProvider, _clock);
         _historyHotkey = new GlobalHotkey(_shellForm);
         _foregroundPasteTarget = new WindowsForegroundPasteTarget();
+        _startupRegistration = new WindowsStartupRegistration(
+            ApplicationMetadata.DisplayName,
+            Application.ExecutablePath);
         _historyHotkey.Pressed += (_, _) => OpenClipboardHistoryAtCursor();
         _historyHotkey.Register(AppConfigDefaults.HistoryHotkey);
         _clipboardMonitor.TextAvailable += OnClipboardTextAvailable;
@@ -98,6 +104,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
             "Resume uploads",
             null,
             (_, _) => TogglePauseResumeUploads());
+        _startWithWindowsMenuItem = new ToolStripMenuItem(
+            "Start with Windows",
+            null,
+            (_, _) => ToggleStartWithWindows());
 
         _notifyIcon = new NotifyIcon
         {
@@ -109,6 +119,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _notifyIcon.DoubleClick += (_, _) => ShowStatus();
         _statusStore.StatusChanged += OnStatusChanged;
+        RefreshStartWithWindowsMenuItem();
         QueueConfigurationRefresh();
     }
 
@@ -141,6 +152,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(_refreshHistoryMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_pauseResumeUploadsMenuItem);
+        menu.Items.Add(_startWithWindowsMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Configure Redis...", null, (_, _) => ShowConfigurationDialog());
         menu.Items.Add(_configureHotkeyMenuItem);
@@ -177,6 +189,80 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             QueueConfigurationRefresh();
         }
+    }
+
+    private void ToggleStartWithWindows()
+    {
+        var enable = !_startWithWindowsMenuItem.Checked;
+        try
+        {
+            if (enable)
+            {
+                _startupRegistration.Enable();
+            }
+            else
+            {
+                _startupRegistration.Disable();
+            }
+
+            RefreshStartWithWindowsMenuItem();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            ShowStartupRegistrationFailure(enable);
+        }
+        catch (SecurityException)
+        {
+            ShowStartupRegistrationFailure(enable);
+        }
+        catch (IOException)
+        {
+            ShowStartupRegistrationFailure(enable);
+        }
+    }
+
+    private void RefreshStartWithWindowsMenuItem()
+    {
+        try
+        {
+            _startWithWindowsMenuItem.Enabled = true;
+            _startWithWindowsMenuItem.Checked = _startupRegistration.IsEnabled();
+            _startWithWindowsMenuItem.Text = _startWithWindowsMenuItem.Checked
+                ? "Start with Windows: On"
+                : "Start with Windows: Off";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            DisableStartWithWindowsMenuItem();
+        }
+        catch (SecurityException)
+        {
+            DisableStartWithWindowsMenuItem();
+        }
+        catch (IOException)
+        {
+            DisableStartWithWindowsMenuItem();
+        }
+    }
+
+    private void DisableStartWithWindowsMenuItem()
+    {
+        _startWithWindowsMenuItem.Enabled = false;
+        _startWithWindowsMenuItem.Checked = false;
+        _startWithWindowsMenuItem.Text = "Start with Windows: unavailable";
+    }
+
+    private void ShowStartupRegistrationFailure(bool enable)
+    {
+        MessageBox.Show(
+            _shellForm,
+            enable
+                ? "UniversalClipboard could not be added to Windows startup. Check Windows permissions and try again."
+                : "UniversalClipboard could not be removed from Windows startup. Check Windows permissions and try again.",
+            ApplicationMetadata.DisplayName,
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Warning);
+        RefreshStartWithWindowsMenuItem();
     }
 
     private async ValueTask<string> CreateStatusTextAsync()
