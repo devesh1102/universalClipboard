@@ -19,6 +19,7 @@ universalClipboard watches local clipboard text, uploads it to Redis, and gives 
 - In-memory history cache for instant picker open.
 - Manual history refresh from tray menu.
 - Start-with-Windows toggle using the current user's Windows startup registry entry.
+- Startup and crash diagnostics written to `%LocalAppData%\UniversalClipboard\logs\startup.log`.
 - Secret-safe design: Redis access key is stored in Windows Credential Manager with DPAPI fallback, not in source code or plaintext JSON.
 
 ## Requirements
@@ -56,6 +57,61 @@ universalClipboard watches local clipboard text, uploads it to Redis, and gives 
 6. Save the configuration.
 
 7. Copy text on one configured machine, then press `Alt+V` on another configured machine and click an item to paste.
+
+## Install layout
+
+For a machine-wide install, the installer can place the app binaries under:
+
+```text
+C:\Program Files\UniversalClipboard\
+```
+
+Keep that install folder read-only at runtime. UniversalClipboard stores writable, per-user data under `%LocalAppData%\UniversalClipboard\` so startup, config, logs, and secret fallback files work without admin permissions.
+
+## Build the installer
+
+UniversalClipboard uses an Inno Setup installer for machine-wide installs. Install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then run:
+
+```powershell
+.\build\package-installer.ps1 -Version 1.0.0
+```
+
+The installer is written to:
+
+```text
+artifacts\installer\UniversalClipboard-Setup-1.0.0.exe
+```
+
+The installer copies the app binaries to `C:\Program Files\UniversalClipboard`, creates a Start Menu shortcut, and registers an uninstaller. It does not write the current user's startup registry entry during install; launch the app and use the tray menu's **Start with Windows** toggle so startup registration is written by the logged-in user.
+
+## Uninstall and reinstall behavior
+
+Uninstall UniversalClipboard from **Windows Settings > Apps > Installed apps**, or run:
+
+```powershell
+& "C:\Program Files\UniversalClipboard\unins000.exe"
+```
+
+The uninstaller removes the installed app files under `C:\Program Files\UniversalClipboard`, but it intentionally preserves current-user data under `%LocalAppData%\UniversalClipboard` and the Windows Credential Manager entry `UniversalClipboard:RedisAccessKey`. This lets a reinstall reuse your Redis configuration and access key.
+
+For a completely fresh setup, remove the preserved current-user data after uninstall:
+
+```powershell
+Remove-Item "$env:LocalAppData\UniversalClipboard" -Recurse -Force
+cmdkey /delete:UniversalClipboard:RedisAccessKey
+```
+
+## Startup diagnostics
+
+UniversalClipboard writes startup and unhandled-exception diagnostics to:
+
+```text
+%LocalAppData%\UniversalClipboard\logs\startup.log
+```
+
+Runtime logs are stored under the current user's local application data instead of `Program Files`, because Windows normally treats `Program Files` as an install location and blocks non-admin apps from writing there. If the app does not appear after a restart, check this log first, then verify that the `UniversalClipboard` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` points to an existing `.exe`.
+
+The diagnostics log is privacy-safe: it records startup paths, lifecycle events, exception types, HRESULTs, and stack traces, but it does not log clipboard text or exception messages that might contain copied content.
 
 ## How to use
 

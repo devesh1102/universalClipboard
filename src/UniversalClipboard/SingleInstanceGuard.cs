@@ -1,4 +1,5 @@
 using System.Threading;
+using UniversalClipboard.Diagnostics;
 
 namespace UniversalClipboard;
 
@@ -24,8 +25,16 @@ internal sealed class SingleInstanceGuard : IDisposable
             throw new ArgumentException("Mutex name is required.", nameof(mutexName));
         }
 
-        var mutex = new Mutex(initiallyOwned: true, mutexName, out var createdNew);
-        return new SingleInstanceGuard(mutex, createdNew);
+        try
+        {
+            var mutex = new Mutex(initiallyOwned: true, mutexName, out var createdNew);
+            return new SingleInstanceGuard(mutex, createdNew);
+        }
+        catch (AbandonedMutexException exception) when (exception.Mutex is not null)
+        {
+            ApplicationLog.WriteException("Recovered abandoned single-instance mutex.", exception);
+            return new SingleInstanceGuard(exception.Mutex, hasHandle: true);
+        }
     }
 
     public void Dispose()

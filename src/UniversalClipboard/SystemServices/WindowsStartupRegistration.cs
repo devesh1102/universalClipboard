@@ -11,6 +11,23 @@ internal interface IStartupRegistration
     void Disable();
 }
 
+internal sealed class UnavailableStartupRegistration : IStartupRegistration
+{
+    private readonly string _reason;
+
+    public UnavailableStartupRegistration(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        _reason = reason;
+    }
+
+    public bool IsEnabled() => throw new IOException(_reason);
+
+    public void Enable() => throw new IOException(_reason);
+
+    public void Disable() => throw new IOException(_reason);
+}
+
 internal sealed class WindowsStartupRegistration : IStartupRegistration
 {
     internal const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";

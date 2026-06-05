@@ -4,6 +4,7 @@ using System.Security;
 using System.Windows.Forms;
 using UniversalClipboard.Clipboard;
 using UniversalClipboard.Configuration;
+using UniversalClipboard.Diagnostics;
 using UniversalClipboard.Hashing;
 using UniversalClipboard.Hotkeys;
 using UniversalClipboard.Pasting;
@@ -78,9 +79,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _uploadSuppressionTracker = new ClipboardUploadSuppressionTracker(hashProvider, _clock);
         _historyHotkey = new GlobalHotkey(_shellForm);
         _foregroundPasteTarget = new WindowsForegroundPasteTarget();
-        _startupRegistration = new WindowsStartupRegistration(
-            ApplicationMetadata.DisplayName,
-            Application.ExecutablePath);
+        _startupRegistration = CreateStartupRegistration();
         _historyHotkey.Pressed += (_, _) => OpenClipboardHistoryAtCursor();
         _historyHotkey.Register(AppConfigDefaults.HistoryHotkey);
         _clipboardMonitor.TextAvailable += OnClipboardTextAvailable;
@@ -121,6 +120,45 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _statusStore.StatusChanged += OnStatusChanged;
         RefreshStartWithWindowsMenuItem();
         QueueConfigurationRefresh();
+    }
+
+    private static IStartupRegistration CreateStartupRegistration()
+    {
+        var executablePath = ResolveStartupExecutablePath();
+        if (!string.IsNullOrWhiteSpace(executablePath))
+        {
+            return new WindowsStartupRegistration(ApplicationMetadata.DisplayName, executablePath);
+        }
+
+        const string reason = "The current UniversalClipboard executable path could not be determined.";
+        ApplicationLog.WriteWarning($"Start-with-Windows registration unavailable: {reason}");
+        return new UnavailableStartupRegistration(reason);
+    }
+
+    private static string? ResolveStartupExecutablePath()
+    {
+        if (IsRunnableWindowsExecutable(Application.ExecutablePath))
+        {
+            return Application.ExecutablePath;
+        }
+
+        if (IsRunnableWindowsExecutable(Environment.ProcessPath))
+        {
+            return Environment.ProcessPath;
+        }
+
+        return null;
+    }
+
+    private static bool IsRunnableWindowsExecutable(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)
+            || !string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !string.Equals(Path.GetFileName(path), "dotnet.exe", StringComparison.OrdinalIgnoreCase);
     }
 
     private async ValueTask<string> LoadHistoryHotkeyTextAsync(CancellationToken cancellationToken)
