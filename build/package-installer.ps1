@@ -2,7 +2,7 @@
 param(
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
-    [string]$Version = "1.0.0",
+    [string]$Version,
     [string]$InnoCompilerPath,
     [switch]$SkipTests,
     [switch]$PublishOnly
@@ -16,9 +16,8 @@ $projectPath = Join-Path $repoRoot "src\UniversalClipboard\UniversalClipboard.cs
 $installerScriptPath = Join-Path $repoRoot "installer\UniversalClipboard.iss"
 $publishDir = Join-Path $repoRoot "artifacts\publish\$Runtime"
 $installerDir = Join-Path $repoRoot "artifacts\installer"
-$installerPath = Join-Path $installerDir "UniversalClipboard-Setup-$Version.exe"
 
-function ConvertTo-WindowsVersion {
+function ConvertTo-VersionParts {
     param([string]$InputVersion)
 
     if ([string]::IsNullOrWhiteSpace($InputVersion)) {
@@ -45,11 +44,96 @@ function ConvertTo-WindowsVersion {
         $numbers += $number
     }
 
+    return $numbers
+}
+
+function ConvertTo-WindowsVersion {
+    param([string]$InputVersion)
+
+    $numbers = @(ConvertTo-VersionParts -InputVersion $InputVersion)
     while ($numbers.Count -lt 4) {
         $numbers += 0
     }
 
     return ($numbers -join ".")
+}
+
+function Get-ProjectVersion {
+    param([string]$ProjectFilePath)
+
+    if (-not (Test-Path -LiteralPath $ProjectFilePath -PathType Leaf)) {
+        return "1.0.0"
+    }
+
+    [xml]$projectXml = Get-Content -LiteralPath $ProjectFilePath -Raw
+    foreach ($propertyGroup in $projectXml.Project.PropertyGroup) {
+        if (-not [string]::IsNullOrWhiteSpace($propertyGroup.Version)) {
+            return $propertyGroup.Version.Trim()
+        }
+    }
+
+    return "1.0.0"
+}
+
+function Get-NextPatchVersion {
+    param(
+        [string]$BaseVersion,
+        [string]$ExistingInstallerDirectory
+    )
+
+    $baseParts = @(ConvertTo-VersionParts -InputVersion $BaseVersion)
+    while ($baseParts.Count -lt 3) {
+        $baseParts += 0
+    }
+
+    $major = $baseParts[0]
+    $minor = $baseParts[1]
+    $highestPatch = $baseParts[2]
+
+    if (Test-Path -LiteralPath $ExistingInstallerDirectory -PathType Container) {
+        Get-ChildItem -LiteralPath $ExistingInstallerDirectory -Filter "UniversalClipboard-Setup-*.exe" -File |
+            ForEach-Object {
+                $candidateVersion = $_.BaseName.Substring("UniversalClipboard-Setup-".Length)
+                if ($candidateVersion -match "^\d+\.\d+\.\d+(?:\.\d+)?$") {
+                    $candidateParts = @(ConvertTo-VersionParts -InputVersion $candidateVersion)
+                    if (($candidateParts.Count -ge 3) `
+                        -and ($candidateParts[0] -eq $major) `
+                        -and ($candidateParts[1] -eq $minor) `
+                        -and ($candidateParts[2] -gt $highestPatch)) {
+                        $highestPatch = $candidateParts[2]
+                    }
+                }
+            }
+    }
+
+    $nextPatch = $highestPatch + 1
+    if ($nextPatch -gt 65535) {
+        throw "Next patch version '$nextPatch' is outside the supported Windows file version range 0-65535."
+    }
+
+    return "$major.$minor.$nextPatch"
+}
+
+function Resolve-PackageVersion {
+    param(
+        [string]$RequestedVersion,
+        [bool]$WasRequested
+    )
+
+    if ($WasRequested) {
+        if ([string]::IsNullOrWhiteSpace($RequestedVersion)) {
+            throw "Version is required when -Version is specified."
+        }
+
+        return $RequestedVersion.Trim()
+    }
+
+    $baseVersion = Get-ProjectVersion -ProjectFilePath $projectPath
+    $nextVersion = Get-NextPatchVersion `
+        -BaseVersion $baseVersion `
+        -ExistingInstallerDirectory $installerDir
+    Write-Host "No -Version supplied; auto-selected next build version $nextVersion."
+    return $nextVersion
 }
 
 function Get-InnoCompiler {
@@ -98,9 +182,13 @@ function Invoke-NativeCommand {
     }
 }
 
-$windowsVersion = ConvertTo-WindowsVersion -InputVersion $Version
-
 New-Item -ItemType Directory -Path $publishDir, $installerDir -Force | Out-Null
+
+$Version = Resolve-PackageVersion `
+    -RequestedVersion $Version `
+    -WasRequested $PSBoundParameters.ContainsKey("Version")
+$windowsVersion = ConvertTo-WindowsVersion -InputVersion $Version
+$installerPath = Join-Path $installerDir "UniversalClipboard-Setup-$Version.exe"
 
 Invoke-NativeCommand "dotnet" @("restore", $solutionPath)
 

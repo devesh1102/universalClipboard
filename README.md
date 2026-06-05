@@ -74,10 +74,12 @@ Keep that install folder read-only at runtime. UniversalClipboard stores writabl
 UniversalClipboard uses an Inno Setup installer for machine-wide installs. Install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then run:
 
 ```powershell
-.\build\package-installer.ps1 -Version 1.0.0
+.\build\package-installer.ps1
 ```
 
-Change `-Version` for each release. The package script stamps the .NET assembly version, the executable file version, the installer version, and the output setup file name. Pre-release labels are allowed, for example:
+When `-Version` is omitted, the package script automatically selects the next patch version for the current major/minor line by looking at the project version and existing installers in `artifacts\installer`. For example, if `UniversalClipboard-Setup-1.0.1.exe` exists, the next default build is `UniversalClipboard-Setup-1.0.2.exe`.
+
+Pass `-Version` to force a specific release version. The package script stamps the .NET assembly version, the executable file version, the installer version, and the output setup file name. Pre-release labels are allowed, for example:
 
 ```powershell
 .\build\package-installer.ps1 -Version 1.1.0-beta.1
