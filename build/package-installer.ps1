@@ -18,6 +18,40 @@ $publishDir = Join-Path $repoRoot "artifacts\publish\$Runtime"
 $installerDir = Join-Path $repoRoot "artifacts\installer"
 $installerPath = Join-Path $installerDir "UniversalClipboard-Setup-$Version.exe"
 
+function ConvertTo-WindowsVersion {
+    param([string]$InputVersion)
+
+    if ([string]::IsNullOrWhiteSpace($InputVersion)) {
+        throw "Version is required."
+    }
+
+    $numericCore = (($InputVersion -split "\+", 2)[0] -split "-", 2)[0]
+    $parts = $numericCore -split "\."
+    if ($parts.Count -lt 1 -or $parts.Count -gt 4) {
+        throw "Version '$InputVersion' must start with 1 to 4 numeric dot-separated components."
+    }
+
+    $numbers = @()
+    foreach ($part in $parts) {
+        if ($part -notmatch "^\d+$") {
+            throw "Version '$InputVersion' must start with numeric dot-separated components."
+        }
+
+        $number = [int]$part
+        if ($number -lt 0 -or $number -gt 65535) {
+            throw "Version component '$part' is outside the supported Windows file version range 0-65535."
+        }
+
+        $numbers += $number
+    }
+
+    while ($numbers.Count -lt 4) {
+        $numbers += 0
+    }
+
+    return ($numbers -join ".")
+}
+
 function Get-InnoCompiler {
     param([string]$RequestedPath)
 
@@ -64,6 +98,8 @@ function Invoke-NativeCommand {
     }
 }
 
+$windowsVersion = ConvertTo-WindowsVersion -InputVersion $Version
+
 New-Item -ItemType Directory -Path $publishDir, $installerDir -Force | Out-Null
 
 Invoke-NativeCommand "dotnet" @("restore", $solutionPath)
@@ -87,6 +123,11 @@ Invoke-NativeCommand "dotnet" @(
     $Runtime,
     "--self-contained",
     "true",
+    "-p:Version=$Version",
+    "-p:AssemblyVersion=$windowsVersion",
+    "-p:FileVersion=$windowsVersion",
+    "-p:InformationalVersion=$Version",
+    "-p:IncludeSourceRevisionInInformationalVersion=false",
     "-p:PublishSingleFile=true",
     "-p:EnableCompressionInSingleFile=true",
     "-p:DebugType=embedded",
@@ -110,6 +151,7 @@ if (-not $isccPath) {
 
 Invoke-NativeCommand $isccPath @(
     "/DAppVersion=$Version",
+    "/DVersionInfoVersion=$windowsVersion",
     "/DSourceDir=$publishDir",
     "/DOutputDir=$installerDir",
     $installerScriptPath)

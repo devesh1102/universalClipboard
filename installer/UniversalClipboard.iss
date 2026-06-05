@@ -2,6 +2,9 @@
 #ifndef AppVersion
 #define AppVersion "1.0.0"
 #endif
+#ifndef VersionInfoVersion
+#define VersionInfoVersion "1.0.0.0"
+#endif
 #ifndef SourceDir
 #define SourceDir "..\artifacts\publish\win-x64"
 #endif
@@ -14,6 +17,8 @@ AppId={{8F6B42B8-7F38-4D86-A7B7-B7D3B4B3B5E2}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppName}
+VersionInfoVersion={#VersionInfoVersion}
+VersionInfoProductVersion={#VersionInfoVersion}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -36,7 +41,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "{group}\UniversalClipboard"; Filename: "{app}\UniversalClipboard.exe"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\UniversalClipboard.exe"; Description: "Launch UniversalClipboard"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\UniversalClipboard.exe"; Description: "Launch UniversalClipboard"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 procedure StopRunningInstance();
@@ -52,12 +57,4 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopRunningInstance();
   Result := '';
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  if CurUninstallStep = usUninstall then
-    RegDeleteValue(HKEY_CURRENT_USER,
-      'Software\Microsoft\Windows\CurrentVersion\Run',
-      'UniversalClipboard');
 end;

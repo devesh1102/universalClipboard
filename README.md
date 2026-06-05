@@ -76,6 +76,12 @@ UniversalClipboard uses an Inno Setup installer for machine-wide installs. Insta
 .\build\package-installer.ps1 -Version 1.0.0
 ```
 
+Change `-Version` for each release. The package script stamps the .NET assembly version, the executable file version, the installer version, and the output setup file name. Pre-release labels are allowed, for example:
+
+```powershell
+.\build\package-installer.ps1 -Version 1.1.0-beta.1
+```
+
 The installer is written to:
 
 ```text
@@ -90,7 +96,7 @@ To install UniversalClipboard on a machine, run the generated setup executable:
 
 You can also double-click `UniversalClipboard-Setup-1.0.0.exe` in File Explorer. The installer prompts for administrator approval because it installs the app under `C:\Program Files\UniversalClipboard`.
 
-The installer copies the app binaries to `C:\Program Files\UniversalClipboard`, creates a Start Menu shortcut, and registers an uninstaller. It does not write the current user's startup registry entry during install; launch the app and use the tray menu's **Start with Windows** toggle so startup registration is written by the logged-in user.
+The installer copies the app binaries to `C:\Program Files\UniversalClipboard`, creates a Start Menu shortcut, registers an uninstaller, and launches UniversalClipboard as the original logged-in user after install. It does not write the current user's startup registry entry during install; launch the app and use the tray menu's **Start with Windows** toggle so startup registration is written by the logged-in user. The installer also does not remove that startup entry during upgrades, so your startup preference is preserved.
 
 ## Uninstall and reinstall behavior
 
@@ -101,6 +107,8 @@ Uninstall UniversalClipboard from **Windows Settings > Apps > Installed apps**, 
 ```
 
 The uninstaller removes the installed app files under `C:\Program Files\UniversalClipboard`, but it intentionally preserves current-user data under `%LocalAppData%\UniversalClipboard` and the Windows Credential Manager entry `UniversalClipboard:RedisAccessKey`. This lets a reinstall reuse your Redis configuration and access key.
+
+The **Start with Windows** setting is also owned by the running app instead of the installer. If you want to remove the current user's startup registry entry before uninstalling, use the tray menu to turn **Start with Windows** off first.
 
 For a completely fresh setup, remove the preserved current-user data after uninstall:
 
