@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Security;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using UniversalClipboard.Clipboard;
 using UniversalClipboard.Configuration;
 using UniversalClipboard.Diagnostics;
@@ -18,6 +19,8 @@ namespace UniversalClipboard;
 
 internal sealed class TrayApplicationContext : ApplicationContext
 {
+    private static readonly TimeSpan SystemClipboardSyncInterval = TimeSpan.FromSeconds(15);
+
     private readonly ClipboardShellForm _shellForm;
     private readonly IClipboardMonitor _clipboardMonitor;
     private readonly IAppConfigStore _appConfigStore;
@@ -29,15 +32,19 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ClipboardHistoryCache _historyCache;
     private readonly IClipboardTextWriter _clipboardTextWriter;
     private readonly ClipboardUploadSuppressionTracker _uploadSuppressionTracker;
+    private readonly IClipHashProvider _hashProvider;
     private readonly GlobalHotkey _historyHotkey;
     private readonly IForegroundPasteTarget _foregroundPasteTarget;
     private readonly IStartupRegistration _startupRegistration;
     private readonly CancellationTokenSource _shutdownCancellation = new();
+    private readonly System.Windows.Forms.Timer _systemClipboardSyncTimer;
+    private readonly object _systemClipboardSyncGate = new();
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _writeStatusMenuItem;
     private readonly ToolStripMenuItem _historyStatusMenuItem;
     private readonly ToolStripMenuItem _openHistoryMenuItem;
     private readonly ToolStripMenuItem _refreshHistoryMenuItem;
+    private readonly ToolStripMenuItem _systemClipboardSyncMenuItem;
     private readonly ToolStripMenuItem _configureHotkeyMenuItem;
     private readonly ToolStripMenuItem _pauseResumeUploadsMenuItem;
     private readonly ToolStripMenuItem _startWithWindowsMenuItem;
@@ -48,6 +55,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _clipboardUploadReady;
     private bool _redisReadReady;
     private bool _historyLoadInProgress;
+    private bool _systemClipboardSyncPreferenceEnabled;
+    private bool _systemClipboardSyncActive;
+    private string? _lastSystemClipboardSyncHash;
+    private string? _lastUserClipboardHash;
+    private DateTimeOffset _lastUserClipboardObservedUtc;
     private int _historyRefreshInProgress;
 
     public TrayApplicationContext()
@@ -77,9 +89,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _historyCache = new ClipboardHistoryCache();
         _clipboardTextWriter = new WinFormsClipboardTextWriter(_shellForm);
         _uploadSuppressionTracker = new ClipboardUploadSuppressionTracker(hashProvider, _clock);
+        _hashProvider = hashProvider;
         _historyHotkey = new GlobalHotkey(_shellForm);
         _foregroundPasteTarget = new WindowsForegroundPasteTarget();
         _startupRegistration = CreateStartupRegistration();
+        _systemClipboardSyncTimer = new System.Windows.Forms.Timer
+        {
+            Interval = (int)SystemClipboardSyncInterval.TotalMilliseconds
+        };
+        _systemClipboardSyncTimer.Tick += (_, _) => QueueHistoryCacheRefresh();
         _historyHotkey.Pressed += (_, _) => OpenClipboardHistoryAtCursor();
         _historyHotkey.Register(AppConfigDefaults.HistoryHotkey);
         _clipboardMonitor.TextAvailable += OnClipboardTextAvailable;
@@ -95,6 +113,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
             "Refresh history",
             null,
             (_, _) => QueueHistoryCacheRefresh());
+        _systemClipboardSyncMenuItem = new ToolStripMenuItem(
+            "Sync to Windows clipboard: Off",
+            null,
+            (_, _) => ToggleSystemClipboardSync());
         _configureHotkeyMenuItem = new ToolStripMenuItem(
             "Configure hotkey...",
             null,
@@ -188,6 +210,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_openHistoryMenuItem);
         menu.Items.Add(_refreshHistoryMenuItem);
+        menu.Items.Add(_systemClipboardSyncMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_pauseResumeUploadsMenuItem);
         menu.Items.Add(_startWithWindowsMenuItem);
@@ -316,7 +339,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void OnClipboardTextAvailable(object? sender, ClipboardTextChangedEventArgs e)
     {
-        if (_uploadSuppressionTracker.ShouldSuppress(e.Candidate))
+        var shouldSuppressUpload = _uploadSuppressionTracker.ShouldSuppress(e.Candidate);
+        if (!shouldSuppressUpload)
+        {
+            RecordUserClipboardObservation(e.Candidate);
+        }
+
+        if (shouldSuppressUpload)
         {
             return;
         }
@@ -439,6 +468,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private void RecordUserClipboardObservation(Clipboard.ClipboardTextCandidate candidate)
+    {
+        var hash = _hashProvider.ComputeSha256Hex(candidate.Text);
+        lock (_systemClipboardSyncGate)
+        {
+            _lastUserClipboardHash = hash;
+            _lastUserClipboardObservedUtc = candidate.ObservedUtc;
+        }
+    }
+
     private async void HistoryPicker_ItemSelected(
         object? sender,
         ClipboardHistoryItemSelectedEventArgs e)
@@ -458,6 +497,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 return;
             }
 
+            RecordSystemClipboardSyncWrite(e.Item.Text);
             picker?.Close();
             var pasted = await _foregroundPasteTarget
                 .PasteAsync(pasteTarget, _shutdownCancellation.Token)
@@ -675,6 +715,51 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private async void ToggleSystemClipboardSync()
+    {
+        var enable = !_systemClipboardSyncPreferenceEnabled;
+        _systemClipboardSyncMenuItem.Enabled = false;
+        try
+        {
+            await SystemClipboardSyncPreference
+                .SetEnabledAsync(_appConfigStore, enable, _shutdownCancellation.Token)
+                .ConfigureAwait(true);
+            _systemClipboardSyncPreferenceEnabled = enable;
+            UpdateSystemClipboardSyncMenuItem();
+            QueueConfigurationRefresh();
+            if (enable)
+            {
+                ShowClipboardHistoryDisabledWarningIfNeeded();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (AppConfigValidationException)
+        {
+            ShowSystemClipboardSyncPreferenceFailure();
+        }
+        catch (InvalidDataException)
+        {
+            ShowSystemClipboardSyncPreferenceFailure();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            ShowSystemClipboardSyncPreferenceFailure();
+        }
+        catch (IOException)
+        {
+            ShowSystemClipboardSyncPreferenceFailure();
+        }
+        finally
+        {
+            if (!_shutdownCancellation.IsCancellationRequested)
+            {
+                _systemClipboardSyncMenuItem.Enabled = true;
+            }
+        }
+    }
+
     private void QueueConfigurationRefresh()
     {
         _ = Task.Run(RefreshConfigurationStatusAsync);
@@ -735,7 +820,54 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _historyCache.ApplyRefreshResult(readResult);
         _lastHistoryRefreshResult = readResult;
         UpdateHistoryStatusOnUiThread();
+        await TrySyncSystemClipboardAsync(readResult, cancellationToken)
+            .ConfigureAwait(false);
         return readResult;
+    }
+
+    private async Task TrySyncSystemClipboardAsync(
+        ClipboardHistoryReadResult readResult,
+        CancellationToken cancellationToken)
+    {
+        if (!readResult.HasItems)
+        {
+            return;
+        }
+
+        var item = readResult.Items[0];
+        var itemHash = _hashProvider.ComputeSha256Hex(item.Text);
+        lock (_systemClipboardSyncGate)
+        {
+            if (!_systemClipboardSyncActive
+                || string.Equals(itemHash, _lastSystemClipboardSyncHash, StringComparison.Ordinal)
+                || string.Equals(itemHash, _lastUserClipboardHash, StringComparison.Ordinal)
+                || (_lastUserClipboardObservedUtc != default
+                    && _lastUserClipboardObservedUtc > item.CreatedUtc))
+            {
+                return;
+            }
+        }
+
+        _uploadSuppressionTracker.SuppressText(item.Text);
+        var writeResult = await _clipboardTextWriter
+            .TryWriteTextAsync(item.Text, cancellationToken)
+            .ConfigureAwait(false);
+        if (!writeResult.Succeeded)
+        {
+            _uploadSuppressionTracker.Clear();
+            return;
+        }
+
+        RecordSystemClipboardSyncWrite(item.Text);
+    }
+
+    private void RecordSystemClipboardSyncWrite(string text)
+    {
+        var hash = _hashProvider.ComputeSha256Hex(text);
+        lock (_systemClipboardSyncGate)
+        {
+            _lastSystemClipboardSyncHash = hash;
+        }
     }
 
     private void ReportSafeFailure()
@@ -805,6 +937,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         _clipboardUploadReady = availability.CanUpload;
         _redisReadReady = availability.CanReadFromRedis;
+        _systemClipboardSyncPreferenceEnabled = availability.SystemClipboardSyncEnabled;
+        _systemClipboardSyncActive = availability.CanSyncSystemClipboard;
 
         if (availability.ShouldMonitorClipboard)
         {
@@ -833,6 +967,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _pauseResumeUploadsMenuItem.Text = _clipboardUploadReady
             ? "Pause uploads"
             : "Resume uploads";
+        UpdateSystemClipboardSyncMenuItem();
+        UpdateSystemClipboardSyncTimer();
         UpdateOpenHistoryMenuItem();
         UpdateHistoryStatusMenuItems();
     }
@@ -934,6 +1070,63 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
     }
 
+    private void UpdateSystemClipboardSyncMenuItem()
+    {
+        _systemClipboardSyncMenuItem.Checked = _systemClipboardSyncPreferenceEnabled;
+        _systemClipboardSyncMenuItem.Text = _systemClipboardSyncPreferenceEnabled
+            ? _redisReadReady
+                ? "Sync to Windows clipboard: On"
+                : "Sync to Windows clipboard: On (waiting for Redis)"
+            : "Sync to Windows clipboard: Off";
+    }
+
+    private void UpdateSystemClipboardSyncTimer()
+    {
+        if (_systemClipboardSyncActive && !_shutdownCancellation.IsCancellationRequested)
+        {
+            if (!_systemClipboardSyncTimer.Enabled)
+            {
+                _systemClipboardSyncTimer.Start();
+            }
+
+            return;
+        }
+
+        _systemClipboardSyncTimer.Stop();
+    }
+
+    private void ShowSystemClipboardSyncPreferenceFailure()
+    {
+        MessageBox.Show(
+            _shellForm,
+            "UniversalClipboard could not update the Windows clipboard sync setting. Check app configuration permissions and try again.",
+            ApplicationMetadata.DisplayName,
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Warning);
+        QueueConfigurationRefresh();
+    }
+
+    private void ShowClipboardHistoryDisabledWarningIfNeeded()
+    {
+        if (IsWindowsClipboardHistoryEnabled())
+        {
+            return;
+        }
+
+        MessageBox.Show(
+            _shellForm,
+            "Sync to Windows clipboard is enabled, but Windows Clipboard History appears to be off. Turn on Settings > System > Clipboard > Clipboard history if Win+V does not show synced clips.",
+            ApplicationMetadata.DisplayName,
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private static bool IsWindowsClipboardHistoryEnabled()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Clipboard");
+        return key?.GetValue("EnableClipboardHistory") is int value && value != 0;
+    }
+
     private static Icon SelectTrayIcon(AppStatusState state)
     {
         return state switch
@@ -984,6 +1177,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _shutdownCancellation.Cancel();
         _statusStore.Report(SafeStatusUpdate.ForState(AppStatusState.Exiting, _clock.UtcNow));
         _statusStore.StatusChanged -= OnStatusChanged;
+        _systemClipboardSyncTimer.Stop();
+        _systemClipboardSyncTimer.Dispose();
         _clipboardMonitor.TextAvailable -= OnClipboardTextAvailable;
         _historyHotkey.Dispose();
         _notifyIcon.Visible = false;

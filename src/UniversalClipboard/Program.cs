@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using UniversalClipboard.Configuration;
 using UniversalClipboard.Diagnostics;
 
 namespace UniversalClipboard;
@@ -9,7 +10,7 @@ namespace UniversalClipboard;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         try
         {
@@ -20,6 +21,8 @@ internal static class Program
             Environment.CurrentDirectory = AppContext.BaseDirectory;
             ApplicationLog.WriteInformation(
                 $"Current directory set from '{originalCurrentDirectory}' to '{Environment.CurrentDirectory}'.");
+
+            ApplyCommandLinePreferences(args);
 
             using var singleInstance = SingleInstanceGuard.Acquire();
             if (!singleInstance.HasHandle)
@@ -60,6 +63,29 @@ internal static class Program
         };
         TaskScheduler.UnobservedTaskException += (_, args) =>
             ApplicationLog.WriteException("Unobserved task exception.", args.Exception);
+    }
+
+    private static void ApplyCommandLinePreferences(IReadOnlyList<string> args)
+    {
+        bool? systemClipboardSyncEnabled = null;
+        foreach (var arg in args)
+        {
+            if (SystemClipboardSyncPreference.TryParseArgument(arg, out var enabled))
+            {
+                systemClipboardSyncEnabled = enabled;
+            }
+        }
+
+        if (systemClipboardSyncEnabled is null)
+        {
+            return;
+        }
+
+        SystemClipboardSyncPreference
+            .SetEnabledAsync(new JsonAppConfigStore(), systemClipboardSyncEnabled.Value)
+            .GetAwaiter()
+            .GetResult();
+        ApplicationLog.WriteInformation("System clipboard sync preference applied from command line.");
     }
 
     private static string CreateStartupSnapshot()

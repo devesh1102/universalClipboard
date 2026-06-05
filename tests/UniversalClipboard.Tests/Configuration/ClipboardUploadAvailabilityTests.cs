@@ -67,6 +67,45 @@ public sealed class ClipboardUploadAvailabilityTests
     }
 
     [Fact]
+    public void EvaluateReturnsNotConfiguredWhenSystemClipboardSyncIsEnabledWithoutRedisConfig()
+    {
+        var availability = ClipboardUploadAvailability.Evaluate(
+            new AppConfig { SystemClipboardSyncEnabled = true },
+            hasRedisAccessKey: false);
+
+        AssertAvailability(
+            availability,
+            AppStatusState.NotConfigured,
+            ClipboardUploadSkipReason.NotConfigured,
+            canUpload: false,
+            canReadFromRedis: false,
+            systemClipboardSyncEnabled: true);
+        Assert.False(availability.CanSyncSystemClipboard);
+    }
+
+    [Fact]
+    public void EvaluateCanMonitorClipboardForSystemClipboardSyncWhenUploadsArePaused()
+    {
+        var availability = ClipboardUploadAvailability.Evaluate(
+            EnabledConfig() with
+            {
+                UploadEnabled = false,
+                SystemClipboardSyncEnabled = true
+            },
+            hasRedisAccessKey: true);
+
+        AssertAvailability(
+            availability,
+            AppStatusState.Paused,
+            ClipboardUploadSkipReason.AppPaused,
+            canUpload: false,
+            canReadFromRedis: true,
+            systemClipboardSyncEnabled: true,
+            shouldMonitorClipboard: true);
+        Assert.True(availability.CanSyncSystemClipboard);
+    }
+
+    [Fact]
     public void EvaluateReturnsReadyOnlyWhenConfigSecretAndConsentExist()
     {
         var availability = ClipboardUploadAvailability.Evaluate(
@@ -108,12 +147,15 @@ public sealed class ClipboardUploadAvailabilityTests
         AppStatusState expectedState,
         ClipboardUploadSkipReason? expectedSkipReason,
         bool canUpload,
-        bool? canReadFromRedis = null)
+        bool? canReadFromRedis = null,
+        bool systemClipboardSyncEnabled = false,
+        bool? shouldMonitorClipboard = null)
     {
         Assert.Equal(expectedState, availability.StatusState);
         Assert.Equal(expectedSkipReason, availability.SkipReason);
         Assert.Equal(canUpload, availability.CanUpload);
         Assert.Equal(canReadFromRedis ?? canUpload, availability.CanReadFromRedis);
-        Assert.Equal(canUpload, availability.ShouldMonitorClipboard);
+        Assert.Equal(systemClipboardSyncEnabled, availability.SystemClipboardSyncEnabled);
+        Assert.Equal(shouldMonitorClipboard ?? canUpload, availability.ShouldMonitorClipboard);
     }
 }

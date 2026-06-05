@@ -7,11 +7,14 @@ internal sealed record ClipboardUploadAvailability(
     AppStatusState StatusState,
     ClipboardUploadSkipReason? SkipReason,
     string? RedisEndpoint,
-    bool CanReadFromRedis)
+    bool CanReadFromRedis,
+    bool SystemClipboardSyncEnabled)
 {
     public bool CanUpload => StatusState == AppStatusState.Ready;
 
-    public bool ShouldMonitorClipboard => CanUpload;
+    public bool CanSyncSystemClipboard => SystemClipboardSyncEnabled && CanReadFromRedis;
+
+    public bool ShouldMonitorClipboard => CanUpload || CanSyncSystemClipboard;
 
     public static ClipboardUploadAvailability Evaluate(
         AppConfig? config,
@@ -23,7 +26,8 @@ internal sealed record ClipboardUploadAvailability(
                 AppStatusState.NotConfigured,
                 ClipboardUploadSkipReason.NotConfigured,
                 RedisEndpoint: null,
-                CanReadFromRedis: false);
+                CanReadFromRedis: false,
+                SystemClipboardSyncEnabled: AppConfigDefaults.SystemClipboardSyncEnabled);
         }
 
         var validation = config.Validate();
@@ -33,16 +37,35 @@ internal sealed record ClipboardUploadAvailability(
                 AppStatusState.NotConfigured,
                 ClipboardUploadSkipReason.NotConfigured,
                 config.RedisEndpoint,
-                CanReadFromRedis: false);
+                CanReadFromRedis: false,
+                config.SystemClipboardSyncEnabled);
+        }
+
+        var hasRedisReadConfiguration = HasRedisReadConfiguration(config);
+        if (!hasRedisReadConfiguration)
+        {
+            var needsRedisReadConfiguration = config.UploadEnabled || config.SystemClipboardSyncEnabled;
+            return new ClipboardUploadAvailability(
+                needsRedisReadConfiguration ? AppStatusState.NotConfigured : AppStatusState.Paused,
+                needsRedisReadConfiguration
+                    ? ClipboardUploadSkipReason.NotConfigured
+                    : ClipboardUploadSkipReason.AppPaused,
+                config.RedisEndpoint,
+                CanReadFromRedis: false,
+                config.SystemClipboardSyncEnabled);
         }
 
         if (!hasRedisAccessKey)
         {
+            var needsRedisAccessKey = config.UploadEnabled || config.SystemClipboardSyncEnabled;
             return new ClipboardUploadAvailability(
-                config.UploadEnabled ? AppStatusState.NotConfigured : AppStatusState.Paused,
-                config.UploadEnabled ? ClipboardUploadSkipReason.MissingSecret : ClipboardUploadSkipReason.AppPaused,
+                needsRedisAccessKey ? AppStatusState.NotConfigured : AppStatusState.Paused,
+                needsRedisAccessKey
+                    ? ClipboardUploadSkipReason.MissingSecret
+                    : ClipboardUploadSkipReason.AppPaused,
                 config.RedisEndpoint,
-                CanReadFromRedis: false);
+                CanReadFromRedis: false,
+                config.SystemClipboardSyncEnabled);
         }
 
         if (!config.UploadEnabled)
@@ -51,13 +74,19 @@ internal sealed record ClipboardUploadAvailability(
                 AppStatusState.Paused,
                 ClipboardUploadSkipReason.AppPaused,
                 config.RedisEndpoint,
-                CanReadFromRedis: true);
+                CanReadFromRedis: true,
+                config.SystemClipboardSyncEnabled);
         }
 
         return new ClipboardUploadAvailability(
             AppStatusState.Ready,
             SkipReason: null,
             config.RedisEndpoint,
-            CanReadFromRedis: true);
+            CanReadFromRedis: true,
+            config.SystemClipboardSyncEnabled);
     }
+
+    private static bool HasRedisReadConfiguration(AppConfig config)
+        => !string.IsNullOrWhiteSpace(config.SyncNamespace)
+            && !string.IsNullOrWhiteSpace(config.RedisEndpoint);
 }

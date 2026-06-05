@@ -132,6 +132,9 @@ public sealed class JsonAppConfigStore : IAppConfigStore
 
         public bool UploadEnabled { get; init; } = AppConfigDefaults.UploadEnabled;
 
+        public bool SystemClipboardSyncEnabled { get; init; } =
+            AppConfigDefaults.SystemClipboardSyncEnabled;
+
         public static AppConfigDocument FromConfig(AppConfig config) => new()
         {
             SyncNamespace = config.SyncNamespace,
@@ -139,7 +142,8 @@ public sealed class JsonAppConfigStore : IAppConfigStore
             MaxTextBytes = config.MaxTextBytes,
             HistoryLimit = config.HistoryLimit,
             HistoryHotkey = config.HistoryHotkey,
-            UploadEnabled = config.UploadEnabled
+            UploadEnabled = config.UploadEnabled,
+            SystemClipboardSyncEnabled = config.SystemClipboardSyncEnabled
         };
 
         public AppConfig ToConfig() => new()
@@ -149,7 +153,8 @@ public sealed class JsonAppConfigStore : IAppConfigStore
             MaxTextBytes = MaxTextBytes,
             HistoryLimit = HistoryLimit,
             HistoryHotkey = HistoryHotkey,
-            UploadEnabled = UploadEnabled
+            UploadEnabled = UploadEnabled,
+            SystemClipboardSyncEnabled = SystemClipboardSyncEnabled
         };
     }
 }

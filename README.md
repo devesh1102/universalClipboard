@@ -18,6 +18,7 @@ universalClipboard watches local clipboard text, uploads it to Redis, and gives 
 - Best-effort automatic paste into the previously focused window.
 - In-memory history cache for instant picker open.
 - Manual history refresh from tray menu.
+- Optional sync into the Windows system clipboard so synced clips appear in `Win+V` history.
 - Start-with-Windows toggle using the current user's Windows startup registry entry.
 - Startup and crash diagnostics written to `%LocalAppData%\UniversalClipboard\logs\startup.log`.
 - Secret-safe design: Redis access key is stored in Windows Credential Manager with DPAPI fallback, not in source code or plaintext JSON.
@@ -96,7 +97,7 @@ To install UniversalClipboard on a machine, run the generated setup executable:
 
 You can also double-click `UniversalClipboard-Setup-1.0.0.exe` in File Explorer. The installer prompts for administrator approval because it installs the app under `C:\Program Files\UniversalClipboard`.
 
-The installer copies the app binaries to `C:\Program Files\UniversalClipboard`, creates a Start Menu shortcut, registers an uninstaller, and launches UniversalClipboard as the original logged-in user after install. It does not write the current user's startup registry entry during install; launch the app and use the tray menu's **Start with Windows** toggle so startup registration is written by the logged-in user. The installer also does not remove that startup entry during upgrades, so your startup preference is preserved.
+The installer copies the app binaries to `C:\Program Files\UniversalClipboard`, creates a Start Menu shortcut, registers an uninstaller, and launches UniversalClipboard as the original logged-in user after install. During install you can select **Keep Windows clipboard updated from synced clips** to enable automatic writes into the Windows clipboard; the same setting is available later from the tray menu. It does not write the current user's startup registry entry during install; launch the app and use the tray menu's **Start with Windows** toggle so startup registration is written by the logged-in user. The installer also does not remove that startup entry during upgrades, so your startup preference is preserved.
 
 ## Uninstall and reinstall behavior
 
@@ -141,6 +142,7 @@ The tray menu includes:
 - History/cache status.
 - Open clipboard history.
 - Refresh history.
+- Sync to Windows clipboard toggle.
 - Pause/resume uploads.
 - Start with Windows toggle.
 - Configure Redis.
@@ -168,6 +170,12 @@ When you open the picker, universalClipboard remembers the current foreground wi
 4. Sends `Ctrl+V` if the previous window is foreground again.
 
 If Windows blocks focus or paste, the item remains copied to the clipboard and you can paste manually with `Ctrl+V`.
+
+### Sync to Windows clipboard / Win+V
+
+Use the tray menu item **Sync to Windows clipboard: On/Off** to control whether UniversalClipboard periodically reads the newest Redis clip and writes it to the local Windows clipboard. When Windows Clipboard History is enabled in Windows settings, those writes also appear in `Win+V`.
+
+This setting is off by default unless you select the installer task. UniversalClipboard suppresses re-upload of clips it writes locally and skips rewriting text it already saw from your local clipboard.
 
 ### Start with Windows
 

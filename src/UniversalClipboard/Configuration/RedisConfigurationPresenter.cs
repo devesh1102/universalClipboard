@@ -96,7 +96,9 @@ public sealed class RedisConfigurationPresenter
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        var preparedInput = PrepareInput(input);
+        var existingConfig = await LoadExistingConfigOrNullAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var preparedInput = PrepareInput(input, existingConfig);
         if (preparedInput.Errors.Count > 0)
         {
             return RedisConfigurationSaveResult.Failed(preparedInput.Errors);
@@ -200,7 +202,26 @@ public sealed class RedisConfigurationPresenter
         }
     }
 
-    private static PreparedRedisConfigurationInput PrepareInput(RedisConfigurationInput input)
+    private async ValueTask<AppConfig?> LoadExistingConfigOrNullAsync(
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _configStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (AppConfigValidationException)
+        {
+            return null;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private static PreparedRedisConfigurationInput PrepareInput(
+        RedisConfigurationInput input,
+        AppConfig? existingConfig = null)
     {
         var normalizedEndpoint = Normalize(input.RedisEndpoint);
         var accessKey = Normalize(input.RedisAccessKey);
@@ -232,7 +253,9 @@ public sealed class RedisConfigurationPresenter
             MaxTextBytes = AppConfigDefaults.MaxTextBytes,
             HistoryLimit = AppConfigDefaults.HistoryLimit,
             HistoryHotkey = historyHotkey,
-            UploadEnabled = true
+            UploadEnabled = true,
+            SystemClipboardSyncEnabled = existingConfig?.SystemClipboardSyncEnabled
+                ?? AppConfigDefaults.SystemClipboardSyncEnabled
         };
 
         var errors = config.Validate()

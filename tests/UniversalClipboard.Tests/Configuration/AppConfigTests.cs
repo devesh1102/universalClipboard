@@ -16,6 +16,7 @@ public sealed class AppConfigTests
         Assert.Equal(20, AppConfigDefaults.HistoryPickerLimit);
         Assert.Equal("Alt+V", config.HistoryHotkey);
         Assert.False(config.UploadEnabled);
+        Assert.False(config.SystemClipboardSyncEnabled);
     }
 
     [Fact]
@@ -38,6 +39,17 @@ public sealed class AppConfigTests
         {
             SyncNamespace = "dev",
             UploadEnabled = false
+        };
+
+        Assert.True(config.Validate().IsValid);
+    }
+
+    [Fact]
+    public void ValidateAcceptsInstallerClipboardSyncPreferenceBeforeRedisConfiguration()
+    {
+        var config = new AppConfig
+        {
+            SystemClipboardSyncEnabled = true
         };
 
         Assert.True(config.Validate().IsValid);
@@ -176,7 +188,8 @@ public sealed class AppConfigTests
             MaxTextBytes = 1024,
             HistoryLimit = 10,
             HistoryHotkey = "Ctrl+Shift+V",
-            UploadEnabled = true
+            UploadEnabled = true,
+            SystemClipboardSyncEnabled = true
         };
 
         await store.SaveAsync(config);
@@ -188,6 +201,7 @@ public sealed class AppConfigTests
         Assert.Contains("\"historyLimit\"", json);
         Assert.Contains("\"historyHotkey\"", json);
         Assert.Contains("\"uploadEnabled\"", json);
+        Assert.Contains("\"systemClipboardSyncEnabled\"", json);
         Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("accessKey", json, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(config, await store.LoadAsync());
@@ -214,6 +228,27 @@ public sealed class AppConfigTests
         Assert.Equal(AppConfigDefaults.MaxTextBytes, config.MaxTextBytes);
         Assert.Equal(AppConfigDefaults.HistoryLimit, config.HistoryLimit);
         Assert.Equal(AppConfigDefaults.HistoryHotkey, config.HistoryHotkey);
+        Assert.Equal(AppConfigDefaults.SystemClipboardSyncEnabled, config.SystemClipboardSyncEnabled);
+    }
+
+    [Fact]
+    public async Task SaveAndLoadRoundTripAllowsOnlyInstallerClipboardSyncPreference()
+    {
+        var configPath = CreateConfigPath();
+        var store = new JsonAppConfigStore(configPath);
+        var config = new AppConfig
+        {
+            SystemClipboardSyncEnabled = true
+        };
+
+        await store.SaveAsync(config);
+
+        var loadedConfig = await store.LoadAsync();
+        Assert.NotNull(loadedConfig);
+        Assert.True(loadedConfig.SystemClipboardSyncEnabled);
+        Assert.False(loadedConfig.UploadEnabled);
+        Assert.Equal(string.Empty, loadedConfig.SyncNamespace);
+        Assert.Equal(string.Empty, loadedConfig.RedisEndpoint);
     }
 
     [Fact]

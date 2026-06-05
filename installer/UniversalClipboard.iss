@@ -37,11 +37,14 @@ CloseApplicationsFilter=UniversalClipboard.exe
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[Tasks]
+Name: "systemclipboardsync"; Description: "Keep Windows clipboard updated from synced clips (for Win+V history)"; Flags: unchecked
+
 [Icons]
 Name: "{group}\UniversalClipboard"; Filename: "{app}\UniversalClipboard.exe"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\UniversalClipboard.exe"; Description: "Launch UniversalClipboard"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{app}\UniversalClipboard.exe"; Description: "Launch UniversalClipboard"; Parameters: "{code:GetLaunchParameters}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 procedure StopRunningInstance();
@@ -57,4 +60,12 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopRunningInstance();
   Result := '';
+end;
+
+function GetLaunchParameters(Param: String): String;
+begin
+  if WizardIsTaskSelected('systemclipboardsync') then
+    Result := '--enable-system-clipboard-sync'
+  else
+    Result := '';
 end;

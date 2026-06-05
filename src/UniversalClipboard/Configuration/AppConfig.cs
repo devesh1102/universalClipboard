@@ -16,30 +16,35 @@ public sealed record AppConfig
 
     public bool UploadEnabled { get; init; } = AppConfigDefaults.UploadEnabled;
 
+    public bool SystemClipboardSyncEnabled { get; init; } =
+        AppConfigDefaults.SystemClipboardSyncEnabled;
+
     public AppConfigValidationResult Validate()
     {
         var issues = new List<AppConfigValidationIssue>();
+        var hasSyncNamespace = !string.IsNullOrWhiteSpace(SyncNamespace);
+        var hasRedisEndpoint = !string.IsNullOrWhiteSpace(RedisEndpoint);
 
-        if (string.IsNullOrWhiteSpace(SyncNamespace))
+        if ((UploadEnabled || hasRedisEndpoint) && !hasSyncNamespace)
         {
             issues.Add(new AppConfigValidationIssue(
                 AppConfigIssueCode.SyncNamespaceRequired,
                 "Sync namespace is required."));
         }
-        else if (!RedisClipSetKey.IsValidNamespace(SyncNamespace))
+        else if (hasSyncNamespace && !RedisClipSetKey.IsValidNamespace(SyncNamespace))
         {
             issues.Add(new AppConfigValidationIssue(
                 AppConfigIssueCode.SyncNamespaceInvalid,
                 "Sync namespace must be 1-128 characters and contain only letters, digits, '.', '_' or '-'."));
         }
 
-        if (UploadEnabled && string.IsNullOrWhiteSpace(RedisEndpoint))
+        if (UploadEnabled && !hasRedisEndpoint)
         {
             issues.Add(new AppConfigValidationIssue(
                 AppConfigIssueCode.RedisEndpointRequired,
                 "Redis endpoint is required before uploads can be enabled."));
         }
-        else if (!string.IsNullOrWhiteSpace(RedisEndpoint))
+        else if (hasRedisEndpoint)
         {
             var containsSecretMaterial = RedisEndpointConfiguration.ContainsSecretMaterial(RedisEndpoint);
             if (containsSecretMaterial)

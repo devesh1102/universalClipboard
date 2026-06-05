@@ -34,8 +34,31 @@ public sealed class RedisConfigurationPresenterTests
         Assert.Equal("example.redis.cache.windows.net:6380", savedConfig.RedisEndpoint);
         Assert.Equal(AppConfigDefaults.HistoryHotkey, savedConfig.HistoryHotkey);
         Assert.True(savedConfig.UploadEnabled);
+        Assert.False(savedConfig.SystemClipboardSyncEnabled);
         Assert.Equal(AppConfigDefaults.MaxTextBytes, savedConfig.MaxTextBytes);
         Assert.Equal(AppConfigDefaults.HistoryLimit, savedConfig.HistoryLimit);
+    }
+
+    [Fact]
+    public async Task SaveAsyncPreservesSystemClipboardSyncPreference()
+    {
+        var configStore = new FakeConfigStore
+        {
+            LoadedConfig = new AppConfig
+            {
+                SystemClipboardSyncEnabled = true
+            }
+        };
+        var secretStore = new FakeSecretStore();
+        var presenter = new RedisConfigurationPresenter(configStore, secretStore);
+
+        var result = await presenter.SaveAsync(new RedisConfigurationInput(
+            "phase1a",
+            "example.redis.cache.windows.net:6380",
+            "stored-access-key"));
+
+        Assert.True(result.Succeeded);
+        Assert.True(configStore.SavedConfig?.SystemClipboardSyncEnabled);
     }
 
     [Fact]
