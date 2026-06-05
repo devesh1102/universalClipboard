@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
 using UniversalClipboard.SystemServices;
 using Xunit;
 
@@ -7,6 +9,38 @@ public sealed class WindowsForegroundPasteTargetTests
 {
     private static readonly IntPtr TargetHandle = new(100);
     private static readonly IntPtr FocusHandle = new(101);
+
+    [Fact]
+    public void NativeServicesDeclareExplicitWin32EntryPoints()
+    {
+        var nativeEntryPoints = typeof(WindowsForegroundPasteNativeServices)
+            .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
+            .Where(method => method.Name.StartsWith("Native", StringComparison.Ordinal))
+            .Select(method => (
+                Method: method.Name,
+                EntryPoint: method.GetCustomAttribute<DllImportAttribute>()?.EntryPoint))
+            .OrderBy(entry => entry.Method)
+            .ToArray();
+
+        Assert.Equal(
+            [
+                ("NativeAttachThreadInput", "AttachThreadInput"),
+                ("NativeClientToScreen", "ClientToScreen"),
+                ("NativeGetAncestor", "GetAncestor"),
+                ("NativeGetAsyncKeyState", "GetAsyncKeyState"),
+                ("NativeGetCurrentThreadId", "GetCurrentThreadId"),
+                ("NativeGetForegroundWindow", "GetForegroundWindow"),
+                ("NativeGetGUIThreadInfo", "GetGUIThreadInfo"),
+                ("NativeGetWindowThreadProcessId", "GetWindowThreadProcessId"),
+                ("NativeIsIconic", "IsIconic"),
+                ("NativeIsWindow", "IsWindow"),
+                ("NativeSendInput", "SendInput"),
+                ("NativeSetFocus", "SetFocus"),
+                ("NativeSetForegroundWindow", "SetForegroundWindow"),
+                ("NativeShowWindowAsync", "ShowWindowAsync")
+            ],
+            nativeEntryPoints);
+    }
 
     [Fact]
     public void CaptureCurrentStoresFocusedChildWindow()

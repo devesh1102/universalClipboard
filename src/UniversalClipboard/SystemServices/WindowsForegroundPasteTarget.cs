@@ -370,50 +370,50 @@ internal sealed class WindowsForegroundPasteNativeServices : IWindowsForegroundP
             Marshal.SizeOf<NativeInput>());
     }
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")]
     private static extern IntPtr NativeGetForegroundWindow();
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
     private static extern bool NativeSetForegroundWindow(IntPtr hWnd);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "IsWindow")]
     private static extern bool NativeIsWindow(IntPtr hWnd);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "IsIconic")]
     private static extern bool NativeIsIconic(IntPtr hWnd);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "ShowWindowAsync")]
     private static extern bool NativeShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "GetAncestor")]
     private static extern IntPtr NativeGetAncestor(IntPtr hWnd, uint gaFlags);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
     private static extern uint NativeGetWindowThreadProcessId(
         IntPtr hWnd,
         out uint lpdwProcessId);
 
-    [DllImport("kernel32.dll")]
+    [DllImport("kernel32.dll", EntryPoint = "GetCurrentThreadId")]
     private static extern uint NativeGetCurrentThreadId();
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "AttachThreadInput")]
     private static extern bool NativeAttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "SetFocus")]
     private static extern IntPtr NativeSetFocus(IntPtr hWnd);
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [DllImport("user32.dll", EntryPoint = "GetGUIThreadInfo", SetLastError = true)]
     private static extern bool NativeGetGUIThreadInfo(
         uint idThread,
         ref NativeGuiThreadInfo guiThreadInfo);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "ClientToScreen")]
     private static extern bool NativeClientToScreen(IntPtr hWnd, ref NativePoint point);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", EntryPoint = "GetAsyncKeyState")]
     private static extern short NativeGetAsyncKeyState(int vKey);
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [DllImport("user32.dll", EntryPoint = "SendInput", SetLastError = true)]
     private static extern uint NativeSendInput(
         uint cInputs,
         [In] NativeInput[] pInputs,
