@@ -82,6 +82,14 @@ The installer is written to:
 artifacts\installer\UniversalClipboard-Setup-1.0.0.exe
 ```
 
+To install UniversalClipboard on a machine, run the generated setup executable:
+
+```powershell
+.\artifacts\installer\UniversalClipboard-Setup-1.0.0.exe
+```
+
+You can also double-click `UniversalClipboard-Setup-1.0.0.exe` in File Explorer. The installer prompts for administrator approval because it installs the app under `C:\Program Files\UniversalClipboard`.
+
 The installer copies the app binaries to `C:\Program Files\UniversalClipboard`, creates a Start Menu shortcut, and registers an uninstaller. It does not write the current user's startup registry entry during install; launch the app and use the tray menu's **Start with Windows** toggle so startup registration is written by the logged-in user.
 
 ## Uninstall and reinstall behavior
