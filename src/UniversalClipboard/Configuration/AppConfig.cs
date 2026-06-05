@@ -19,6 +19,9 @@ public sealed record AppConfig
     public bool SystemClipboardSyncEnabled { get; init; } =
         AppConfigDefaults.SystemClipboardSyncEnabled;
 
+    public int SystemClipboardSyncIntervalSeconds { get; init; } =
+        AppConfigDefaults.SystemClipboardSyncIntervalSeconds;
+
     public AppConfigValidationResult Validate()
     {
         var issues = new List<AppConfigValidationIssue>();
@@ -75,6 +78,14 @@ public sealed record AppConfig
             issues.Add(new AppConfigValidationIssue(
                 AppConfigIssueCode.HistoryLimitInvalid,
                 $"History limit must be between 1 and {AppConfigDefaults.HistoryLimit}."));
+        }
+
+        if (SystemClipboardSyncIntervalSeconds is < AppConfigDefaults.MinSystemClipboardSyncIntervalSeconds
+            or > AppConfigDefaults.MaxSystemClipboardSyncIntervalSeconds)
+        {
+            issues.Add(new AppConfigValidationIssue(
+                AppConfigIssueCode.SystemClipboardSyncIntervalInvalid,
+                $"Windows clipboard sync interval must be between {AppConfigDefaults.MinSystemClipboardSyncIntervalSeconds} and {AppConfigDefaults.MaxSystemClipboardSyncIntervalSeconds} seconds."));
         }
 
         return issues.Count == 0

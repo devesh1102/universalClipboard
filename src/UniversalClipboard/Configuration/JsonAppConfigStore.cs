@@ -135,6 +135,9 @@ public sealed class JsonAppConfigStore : IAppConfigStore
         public bool SystemClipboardSyncEnabled { get; init; } =
             AppConfigDefaults.SystemClipboardSyncEnabled;
 
+        public int SystemClipboardSyncIntervalSeconds { get; init; } =
+            AppConfigDefaults.SystemClipboardSyncIntervalSeconds;
+
         public static AppConfigDocument FromConfig(AppConfig config) => new()
         {
             SyncNamespace = config.SyncNamespace,
@@ -143,7 +146,8 @@ public sealed class JsonAppConfigStore : IAppConfigStore
             HistoryLimit = config.HistoryLimit,
             HistoryHotkey = config.HistoryHotkey,
             UploadEnabled = config.UploadEnabled,
-            SystemClipboardSyncEnabled = config.SystemClipboardSyncEnabled
+            SystemClipboardSyncEnabled = config.SystemClipboardSyncEnabled,
+            SystemClipboardSyncIntervalSeconds = config.SystemClipboardSyncIntervalSeconds
         };
 
         public AppConfig ToConfig() => new()
@@ -154,7 +158,8 @@ public sealed class JsonAppConfigStore : IAppConfigStore
             HistoryLimit = HistoryLimit,
             HistoryHotkey = HistoryHotkey,
             UploadEnabled = UploadEnabled,
-            SystemClipboardSyncEnabled = SystemClipboardSyncEnabled
+            SystemClipboardSyncEnabled = SystemClipboardSyncEnabled,
+            SystemClipboardSyncIntervalSeconds = SystemClipboardSyncIntervalSeconds
         };
     }
 }

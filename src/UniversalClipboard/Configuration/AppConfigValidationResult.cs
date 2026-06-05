@@ -8,7 +8,8 @@ public enum AppConfigIssueCode
     RedisEndpointInvalid,
     RedisEndpointContainsSecret,
     MaxTextBytesInvalid,
-    HistoryLimitInvalid
+    HistoryLimitInvalid,
+    SystemClipboardSyncIntervalInvalid
 }
 
 public sealed record AppConfigValidationIssue(AppConfigIssueCode Code, string Message);

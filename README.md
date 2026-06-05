@@ -177,6 +177,8 @@ If Windows blocks focus or paste, the item remains copied to the clipboard and y
 
 Use the tray menu item **Sync to Windows clipboard: On/Off** to control whether UniversalClipboard periodically reads the newest Redis clip and writes it to the local Windows clipboard. When Windows Clipboard History is enabled in Windows settings, those writes also appear in `Win+V`.
 
+The default polling interval is 5 seconds. Use the tray menu item **Clipboard sync interval** to choose 5, 10, 15, 30, or 60 seconds. Lower intervals feel faster but make more Redis reads: at 5 seconds, each enabled machine performs about 12 Redis history reads per minute. Azure Redis is usually billed by provisioned capacity rather than per command, but frequent polling still uses Redis CPU/network and should be increased if many machines are connected.
+
 This setting is off by default unless you select the installer task. UniversalClipboard suppresses re-upload of clips it writes locally and skips rewriting text it already saw from your local clipboard.
 
 ### Start with Windows

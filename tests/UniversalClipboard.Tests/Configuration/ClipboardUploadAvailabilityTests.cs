@@ -81,6 +81,9 @@ public sealed class ClipboardUploadAvailabilityTests
             canReadFromRedis: false,
             systemClipboardSyncEnabled: true);
         Assert.False(availability.CanSyncSystemClipboard);
+        Assert.Equal(
+            AppConfigDefaults.SystemClipboardSyncIntervalSeconds,
+            availability.SystemClipboardSyncIntervalSeconds);
     }
 
     [Fact]
@@ -90,7 +93,8 @@ public sealed class ClipboardUploadAvailabilityTests
             EnabledConfig() with
             {
                 UploadEnabled = false,
-                SystemClipboardSyncEnabled = true
+                SystemClipboardSyncEnabled = true,
+                SystemClipboardSyncIntervalSeconds = 10
             },
             hasRedisAccessKey: true);
 
@@ -101,6 +105,7 @@ public sealed class ClipboardUploadAvailabilityTests
             canUpload: false,
             canReadFromRedis: true,
             systemClipboardSyncEnabled: true,
+            systemClipboardSyncIntervalSeconds: 10,
             shouldMonitorClipboard: true);
         Assert.True(availability.CanSyncSystemClipboard);
     }
@@ -125,7 +130,11 @@ public sealed class ClipboardUploadAvailabilityTests
     public void EvaluateReturnsNotConfiguredForInvalidConfig()
     {
         var availability = ClipboardUploadAvailability.Evaluate(
-            new AppConfig { UploadEnabled = true },
+            new AppConfig
+            {
+                UploadEnabled = true,
+                SystemClipboardSyncIntervalSeconds = 0
+            },
             hasRedisAccessKey: true);
 
         AssertAvailability(
@@ -149,6 +158,7 @@ public sealed class ClipboardUploadAvailabilityTests
         bool canUpload,
         bool? canReadFromRedis = null,
         bool systemClipboardSyncEnabled = false,
+        int? systemClipboardSyncIntervalSeconds = null,
         bool? shouldMonitorClipboard = null)
     {
         Assert.Equal(expectedState, availability.StatusState);
@@ -156,6 +166,9 @@ public sealed class ClipboardUploadAvailabilityTests
         Assert.Equal(canUpload, availability.CanUpload);
         Assert.Equal(canReadFromRedis ?? canUpload, availability.CanReadFromRedis);
         Assert.Equal(systemClipboardSyncEnabled, availability.SystemClipboardSyncEnabled);
+        Assert.Equal(
+            systemClipboardSyncIntervalSeconds ?? AppConfigDefaults.SystemClipboardSyncIntervalSeconds,
+            availability.SystemClipboardSyncIntervalSeconds);
         Assert.Equal(shouldMonitorClipboard ?? canUpload, availability.ShouldMonitorClipboard);
     }
 }

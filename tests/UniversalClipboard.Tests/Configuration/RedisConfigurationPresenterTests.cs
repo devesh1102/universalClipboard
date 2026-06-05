@@ -35,6 +35,9 @@ public sealed class RedisConfigurationPresenterTests
         Assert.Equal(AppConfigDefaults.HistoryHotkey, savedConfig.HistoryHotkey);
         Assert.True(savedConfig.UploadEnabled);
         Assert.False(savedConfig.SystemClipboardSyncEnabled);
+        Assert.Equal(
+            AppConfigDefaults.SystemClipboardSyncIntervalSeconds,
+            savedConfig.SystemClipboardSyncIntervalSeconds);
         Assert.Equal(AppConfigDefaults.MaxTextBytes, savedConfig.MaxTextBytes);
         Assert.Equal(AppConfigDefaults.HistoryLimit, savedConfig.HistoryLimit);
     }
@@ -46,7 +49,8 @@ public sealed class RedisConfigurationPresenterTests
         {
             LoadedConfig = new AppConfig
             {
-                SystemClipboardSyncEnabled = true
+                SystemClipboardSyncEnabled = true,
+                SystemClipboardSyncIntervalSeconds = 30
             }
         };
         var secretStore = new FakeSecretStore();
@@ -59,6 +63,7 @@ public sealed class RedisConfigurationPresenterTests
 
         Assert.True(result.Succeeded);
         Assert.True(configStore.SavedConfig?.SystemClipboardSyncEnabled);
+        Assert.Equal(30, configStore.SavedConfig?.SystemClipboardSyncIntervalSeconds);
     }
 
     [Fact]

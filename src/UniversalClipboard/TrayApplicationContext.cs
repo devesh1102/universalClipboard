@@ -19,7 +19,8 @@ namespace UniversalClipboard;
 
 internal sealed class TrayApplicationContext : ApplicationContext
 {
-    private static readonly TimeSpan SystemClipboardSyncInterval = TimeSpan.FromSeconds(15);
+    private static readonly int[] SystemClipboardSyncIntervalPresetsSeconds =
+        [5, 10, 15, 30, 60];
 
     private readonly ClipboardShellForm _shellForm;
     private readonly IClipboardMonitor _clipboardMonitor;
@@ -45,6 +46,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _openHistoryMenuItem;
     private readonly ToolStripMenuItem _refreshHistoryMenuItem;
     private readonly ToolStripMenuItem _systemClipboardSyncMenuItem;
+    private readonly ToolStripMenuItem _systemClipboardSyncIntervalMenuItem;
+    private readonly ToolStripMenuItem[] _systemClipboardSyncIntervalOptionMenuItems;
     private readonly ToolStripMenuItem _configureHotkeyMenuItem;
     private readonly ToolStripMenuItem _pauseResumeUploadsMenuItem;
     private readonly ToolStripMenuItem _startWithWindowsMenuItem;
@@ -57,6 +60,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _historyLoadInProgress;
     private bool _systemClipboardSyncPreferenceEnabled;
     private bool _systemClipboardSyncActive;
+    private int _systemClipboardSyncIntervalSeconds =
+        AppConfigDefaults.SystemClipboardSyncIntervalSeconds;
     private string? _lastSystemClipboardSyncHash;
     private string? _lastUserClipboardHash;
     private DateTimeOffset _lastUserClipboardObservedUtc;
@@ -95,7 +100,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _startupRegistration = CreateStartupRegistration();
         _systemClipboardSyncTimer = new System.Windows.Forms.Timer
         {
-            Interval = (int)SystemClipboardSyncInterval.TotalMilliseconds
+            Interval = AppConfigDefaults.SystemClipboardSyncIntervalSeconds * 1000
         };
         _systemClipboardSyncTimer.Tick += (_, _) => QueueHistoryCacheRefresh();
         _historyHotkey.Pressed += (_, _) => OpenClipboardHistoryAtCursor();
@@ -117,6 +122,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
             "Sync to Windows clipboard: Off",
             null,
             (_, _) => ToggleSystemClipboardSync());
+        _systemClipboardSyncIntervalMenuItem = new ToolStripMenuItem("Clipboard sync interval");
+        _systemClipboardSyncIntervalOptionMenuItems = SystemClipboardSyncIntervalPresetsSeconds
+            .Select(CreateSystemClipboardSyncIntervalOptionMenuItem)
+            .ToArray();
+        _systemClipboardSyncIntervalMenuItem.DropDownItems.AddRange(
+            _systemClipboardSyncIntervalOptionMenuItems);
         _configureHotkeyMenuItem = new ToolStripMenuItem(
             "Configure hotkey...",
             null,
@@ -211,6 +222,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(_openHistoryMenuItem);
         menu.Items.Add(_refreshHistoryMenuItem);
         menu.Items.Add(_systemClipboardSyncMenuItem);
+        menu.Items.Add(_systemClipboardSyncIntervalMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_pauseResumeUploadsMenuItem);
         menu.Items.Add(_startWithWindowsMenuItem);
@@ -220,6 +232,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         return menu;
+    }
+
+    private ToolStripMenuItem CreateSystemClipboardSyncIntervalOptionMenuItem(int seconds)
+    {
+        var menuItem = new ToolStripMenuItem(
+            FormatSystemClipboardSyncIntervalOptionText(seconds),
+            null,
+            (_, _) => SetSystemClipboardSyncInterval(seconds))
+        {
+            Tag = seconds
+        };
+        return menuItem;
     }
 
     private async void ShowStatus()
@@ -760,6 +784,60 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    private async void SetSystemClipboardSyncInterval(int seconds)
+    {
+        if (seconds == _systemClipboardSyncIntervalSeconds)
+        {
+            return;
+        }
+
+        _systemClipboardSyncIntervalMenuItem.Enabled = false;
+        try
+        {
+            var config = await _appConfigStore
+                .LoadAsync(_shutdownCancellation.Token)
+                .ConfigureAwait(true)
+                ?? new AppConfig();
+            var updatedConfig = config with { SystemClipboardSyncIntervalSeconds = seconds };
+            await _appConfigStore
+                .SaveAsync(updatedConfig, _shutdownCancellation.Token)
+                .ConfigureAwait(true);
+            _systemClipboardSyncIntervalSeconds = seconds;
+            UpdateSystemClipboardSyncIntervalMenuItem();
+            UpdateSystemClipboardSyncTimer();
+            if (_systemClipboardSyncActive)
+            {
+                QueueHistoryCacheRefresh();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (AppConfigValidationException)
+        {
+            ShowSystemClipboardSyncPreferenceFailure();
+        }
+        catch (InvalidDataException)
+        {
+            ShowSystemClipboardSyncPreferenceFailure();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            ShowSystemClipboardSyncPreferenceFailure();
+        }
+        catch (IOException)
+        {
+            ShowSystemClipboardSyncPreferenceFailure();
+        }
+        finally
+        {
+            if (!_shutdownCancellation.IsCancellationRequested)
+            {
+                _systemClipboardSyncIntervalMenuItem.Enabled = true;
+            }
+        }
+    }
+
     private void QueueConfigurationRefresh()
     {
         _ = Task.Run(RefreshConfigurationStatusAsync);
@@ -939,6 +1017,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _redisReadReady = availability.CanReadFromRedis;
         _systemClipboardSyncPreferenceEnabled = availability.SystemClipboardSyncEnabled;
         _systemClipboardSyncActive = availability.CanSyncSystemClipboard;
+        _systemClipboardSyncIntervalSeconds = availability.SystemClipboardSyncIntervalSeconds;
+        _systemClipboardSyncTimer.Interval = _systemClipboardSyncIntervalSeconds * 1000;
 
         if (availability.ShouldMonitorClipboard)
         {
@@ -968,6 +1048,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ? "Pause uploads"
             : "Resume uploads";
         UpdateSystemClipboardSyncMenuItem();
+        UpdateSystemClipboardSyncIntervalMenuItem();
         UpdateSystemClipboardSyncTimer();
         UpdateOpenHistoryMenuItem();
         UpdateHistoryStatusMenuItems();
@@ -1079,6 +1160,22 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 : "Sync to Windows clipboard: On (waiting for Redis)"
             : "Sync to Windows clipboard: Off";
     }
+
+    private void UpdateSystemClipboardSyncIntervalMenuItem()
+    {
+        _systemClipboardSyncIntervalMenuItem.Text =
+            $"Clipboard sync interval: {FormatSystemClipboardSyncIntervalOptionText(_systemClipboardSyncIntervalSeconds)}";
+        foreach (var item in _systemClipboardSyncIntervalOptionMenuItems)
+        {
+            item.Checked = item.Tag is int seconds
+                && seconds == _systemClipboardSyncIntervalSeconds;
+        }
+    }
+
+    private static string FormatSystemClipboardSyncIntervalOptionText(int seconds)
+        => seconds == 60
+            ? "1 minute"
+            : $"{seconds} seconds";
 
     private void UpdateSystemClipboardSyncTimer()
     {

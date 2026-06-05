@@ -255,7 +255,9 @@ public sealed class RedisConfigurationPresenter
             HistoryHotkey = historyHotkey,
             UploadEnabled = true,
             SystemClipboardSyncEnabled = existingConfig?.SystemClipboardSyncEnabled
-                ?? AppConfigDefaults.SystemClipboardSyncEnabled
+                ?? AppConfigDefaults.SystemClipboardSyncEnabled,
+            SystemClipboardSyncIntervalSeconds = existingConfig?.SystemClipboardSyncIntervalSeconds
+                ?? AppConfigDefaults.SystemClipboardSyncIntervalSeconds
         };
 
         var errors = config.Validate()

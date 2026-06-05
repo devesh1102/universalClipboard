@@ -8,4 +8,7 @@ public static class AppConfigDefaults
     public const string HistoryHotkey = "Alt+V";
     public const bool UploadEnabled = false;
     public const bool SystemClipboardSyncEnabled = false;
+    public const int SystemClipboardSyncIntervalSeconds = 5;
+    public const int MinSystemClipboardSyncIntervalSeconds = 5;
+    public const int MaxSystemClipboardSyncIntervalSeconds = 3600;
 }

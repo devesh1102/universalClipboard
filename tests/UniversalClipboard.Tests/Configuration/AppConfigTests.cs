@@ -17,6 +17,9 @@ public sealed class AppConfigTests
         Assert.Equal("Alt+V", config.HistoryHotkey);
         Assert.False(config.UploadEnabled);
         Assert.False(config.SystemClipboardSyncEnabled);
+        Assert.Equal(5, config.SystemClipboardSyncIntervalSeconds);
+        Assert.Equal(5, AppConfigDefaults.MinSystemClipboardSyncIntervalSeconds);
+        Assert.Equal(3600, AppConfigDefaults.MaxSystemClipboardSyncIntervalSeconds);
     }
 
     [Fact]
@@ -189,7 +192,8 @@ public sealed class AppConfigTests
             HistoryLimit = 10,
             HistoryHotkey = "Ctrl+Shift+V",
             UploadEnabled = true,
-            SystemClipboardSyncEnabled = true
+            SystemClipboardSyncEnabled = true,
+            SystemClipboardSyncIntervalSeconds = 30
         };
 
         await store.SaveAsync(config);
@@ -202,6 +206,7 @@ public sealed class AppConfigTests
         Assert.Contains("\"historyHotkey\"", json);
         Assert.Contains("\"uploadEnabled\"", json);
         Assert.Contains("\"systemClipboardSyncEnabled\"", json);
+        Assert.Contains("\"systemClipboardSyncIntervalSeconds\"", json);
         Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("accessKey", json, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(config, await store.LoadAsync());
@@ -229,6 +234,9 @@ public sealed class AppConfigTests
         Assert.Equal(AppConfigDefaults.HistoryLimit, config.HistoryLimit);
         Assert.Equal(AppConfigDefaults.HistoryHotkey, config.HistoryHotkey);
         Assert.Equal(AppConfigDefaults.SystemClipboardSyncEnabled, config.SystemClipboardSyncEnabled);
+        Assert.Equal(
+            AppConfigDefaults.SystemClipboardSyncIntervalSeconds,
+            config.SystemClipboardSyncIntervalSeconds);
     }
 
     [Fact]
@@ -246,9 +254,31 @@ public sealed class AppConfigTests
         var loadedConfig = await store.LoadAsync();
         Assert.NotNull(loadedConfig);
         Assert.True(loadedConfig.SystemClipboardSyncEnabled);
+        Assert.Equal(
+            AppConfigDefaults.SystemClipboardSyncIntervalSeconds,
+            loadedConfig.SystemClipboardSyncIntervalSeconds);
         Assert.False(loadedConfig.UploadEnabled);
         Assert.Equal(string.Empty, loadedConfig.SyncNamespace);
         Assert.Equal(string.Empty, loadedConfig.RedisEndpoint);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    [InlineData(3601)]
+    public void ValidateRejectsSystemClipboardSyncIntervalsOutsideBounds(int intervalSeconds)
+    {
+        var config = new AppConfig
+        {
+            SystemClipboardSyncIntervalSeconds = intervalSeconds
+        };
+
+        var result = config.Validate();
+
+        Assert.False(result.IsValid);
+        Assert.Contains(
+            result.Issues,
+            issue => issue.Code == AppConfigIssueCode.SystemClipboardSyncIntervalInvalid);
     }
 
     [Fact]
