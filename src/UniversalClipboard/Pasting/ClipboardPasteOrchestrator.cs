@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using StackExchange.Redis;
+using UniversalClipboard.Clips;
 using UniversalClipboard.Configuration;
 using UniversalClipboard.Redis;
 
@@ -92,12 +93,7 @@ public sealed class ClipboardPasteOrchestrator : IClipboardPasteOrchestrator
             }
 
             return ClipboardHistoryReadResult.Found(
-                records
-                    .Select(static record => new ClipboardHistoryItem(
-                        record.Text,
-                        record.TextByteLength,
-                        record.CreatedUtc))
-                    .ToArray(),
+                CreateHistoryItems(records),
                 config.RedisEndpoint);
         }
         catch (OperationCanceledException)
@@ -127,4 +123,58 @@ public sealed class ClipboardPasteOrchestrator : IClipboardPasteOrchestrator
             or SocketException
             or IOException
             or TimeoutException;
+
+    private static IReadOnlyList<ClipboardHistoryItem> CreateHistoryItems(
+        IReadOnlyList<ClipRecord> records)
+    {
+        var items = new List<ClipboardHistoryItem>(records.Count);
+        var seenTexts = new HashSet<string>(StringComparer.Ordinal);
+        var seenHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var record in records)
+        {
+            var normalizedHash = NormalizeSha256(record.Sha256);
+            if (normalizedHash is not null
+                && seenHashes.TryGetValue(normalizedHash, out var existingText)
+                && string.Equals(existingText, record.Text, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!seenTexts.Add(record.Text))
+            {
+                continue;
+            }
+
+            if (normalizedHash is not null)
+            {
+                seenHashes.TryAdd(normalizedHash, record.Text);
+            }
+
+            items.Add(new ClipboardHistoryItem(
+                record.Text,
+                record.TextByteLength,
+                record.CreatedUtc));
+        }
+
+        return items.ToArray();
+    }
+
+    private static string? NormalizeSha256(string? sha256)
+    {
+        if (string.IsNullOrEmpty(sha256) || sha256.Length != 64)
+        {
+            return null;
+        }
+
+        foreach (var character in sha256)
+        {
+            if (!char.IsAsciiHexDigit(character))
+            {
+                return null;
+            }
+        }
+
+        return sha256.ToLowerInvariant();
+    }
 }

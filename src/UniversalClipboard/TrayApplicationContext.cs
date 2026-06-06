@@ -66,6 +66,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private string? _lastUserClipboardHash;
     private DateTimeOffset _lastUserClipboardObservedUtc;
     private int _historyRefreshInProgress;
+    private long _clipboardUpdateGeneration;
+    private long _settledClipboardUpdateGeneration;
 
     public TrayApplicationContext()
     {
@@ -105,6 +107,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _systemClipboardSyncTimer.Tick += (_, _) => QueueHistoryCacheRefresh();
         _historyHotkey.Pressed += (_, _) => OpenClipboardHistoryAtCursor();
         _historyHotkey.Register(AppConfigDefaults.HistoryHotkey);
+        _clipboardMonitor.ClipboardUpdated += OnClipboardUpdated;
+        _clipboardMonitor.ClipboardUpdateProcessed += OnClipboardUpdateProcessed;
         _clipboardMonitor.TextAvailable += OnClipboardTextAvailable;
         _writeStatusMenuItem = new ToolStripMenuItem(
             FormatWriteStatusMenuText(_statusStore.Current));
@@ -361,6 +365,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
         UpdateStatusSurfacesOnUiThread(update);
     }
 
+    private void OnClipboardUpdated(object? sender, EventArgs e)
+    {
+        System.Threading.Interlocked.Increment(ref _clipboardUpdateGeneration);
+    }
+
+    private void OnClipboardUpdateProcessed(object? sender, EventArgs e)
+    {
+        System.Threading.Interlocked.Exchange(
+            ref _settledClipboardUpdateGeneration,
+            CurrentClipboardUpdateGeneration());
+    }
+
     private void OnClipboardTextAvailable(object? sender, ClipboardTextChangedEventArgs e)
     {
         var shouldSuppressUpload = _uploadSuppressionTracker.ShouldSuppress(e.Candidate);
@@ -420,6 +436,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _historyLoadInProgress = true;
         UpdateOpenHistoryMenuItem();
+        var clipboardUpdateGenerationAtRefreshStart = CurrentClipboardUpdateGeneration();
         _historyPasteTarget = _foregroundPasteTarget.CaptureCurrent();
         var picker = new ClipboardHistoryPickerForm();
         _historyPickerForm = picker;
@@ -445,7 +462,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         try
         {
-            var readResult = await ReadAndCacheHistoryAsync(_shutdownCancellation.Token)
+            var readResult = await ReadAndCacheHistoryAsync(
+                    clipboardUpdateGenerationAtRefreshStart,
+                    _shutdownCancellation.Token)
                 .ConfigureAwait(true);
 
             if (!picker.IsDisposed)
@@ -522,6 +541,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
 
             RecordSystemClipboardSyncWrite(e.Item.Text);
+            RecordUserClipboardObservation(new ClipboardTextCandidate(e.Item.Text, _clock.UtcNow));
             picker?.Close();
             var pasted = await _foregroundPasteTarget
                 .PasteAsync(pasteTarget, _shutdownCancellation.Token)
@@ -873,12 +893,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         UpdateHistoryStatusOnUiThread();
+        var clipboardUpdateGenerationAtRefreshStart = CurrentClipboardUpdateGeneration();
         _ = Task.Run(
             async () =>
             {
                 try
                 {
-                    await ReadAndCacheHistoryAsync(_shutdownCancellation.Token)
+                    await ReadAndCacheHistoryAsync(
+                            clipboardUpdateGenerationAtRefreshStart,
+                            _shutdownCancellation.Token)
                         .ConfigureAwait(false);
                 }
                 finally
@@ -890,7 +913,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
             CancellationToken.None);
     }
 
-    private async Task<ClipboardHistoryReadResult> ReadAndCacheHistoryAsync(CancellationToken cancellationToken)
+    private async Task<ClipboardHistoryReadResult> ReadAndCacheHistoryAsync(
+        long clipboardUpdateGenerationAtRefreshStart,
+        CancellationToken cancellationToken)
     {
         var readResult = await _pasteOrchestrator
             .ReadRecentAsync(AppConfigDefaults.HistoryPickerLimit, cancellationToken)
@@ -898,13 +923,17 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _historyCache.ApplyRefreshResult(readResult);
         _lastHistoryRefreshResult = readResult;
         UpdateHistoryStatusOnUiThread();
-        await TrySyncSystemClipboardAsync(readResult, cancellationToken)
+        await TrySyncSystemClipboardAsync(
+                readResult,
+                clipboardUpdateGenerationAtRefreshStart,
+                cancellationToken)
             .ConfigureAwait(false);
         return readResult;
     }
 
     private async Task TrySyncSystemClipboardAsync(
         ClipboardHistoryReadResult readResult,
+        long clipboardUpdateGenerationAtRefreshStart,
         CancellationToken cancellationToken)
     {
         if (!readResult.HasItems)
@@ -914,22 +943,25 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         var item = readResult.Items[0];
         var itemHash = _hashProvider.ComputeSha256Hex(item.Text);
-        lock (_systemClipboardSyncGate)
+        var expectedClipboardUpdateGeneration = clipboardUpdateGenerationAtRefreshStart;
+        if (ShouldSkipSystemClipboardSync(itemHash, item.CreatedUtc))
         {
-            if (!_systemClipboardSyncActive
-                || string.Equals(itemHash, _lastSystemClipboardSyncHash, StringComparison.Ordinal)
-                || string.Equals(itemHash, _lastUserClipboardHash, StringComparison.Ordinal)
-                || (_lastUserClipboardObservedUtc != default
-                    && _lastUserClipboardObservedUtc > item.CreatedUtc))
-            {
-                return;
-            }
+            return;
         }
 
         _uploadSuppressionTracker.SuppressText(item.Text);
         var writeResult = await _clipboardTextWriter
-            .TryWriteTextAsync(item.Text, cancellationToken)
+            .TryWriteTextAsync(
+                item.Text,
+                () => CurrentClipboardUpdateGeneration() == expectedClipboardUpdateGeneration
+                    && !ShouldSkipSystemClipboardSync(itemHash, item.CreatedUtc),
+                cancellationToken)
             .ConfigureAwait(false);
+        if (writeResult.WasSkipped)
+        {
+            return;
+        }
+
         if (!writeResult.Succeeded)
         {
             _uploadSuppressionTracker.Clear();
@@ -938,6 +970,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         RecordSystemClipboardSyncWrite(item.Text);
     }
+
+    private long CurrentClipboardUpdateGeneration()
+        => System.Threading.Interlocked.Read(ref _clipboardUpdateGeneration);
+
+    private bool ShouldSkipSystemClipboardSync(string itemHash, DateTimeOffset itemCreatedUtc)
+    {
+        if (HasPendingClipboardUpdate())
+        {
+            return true;
+        }
+
+        lock (_systemClipboardSyncGate)
+        {
+            return !_systemClipboardSyncActive
+                || string.Equals(itemHash, _lastSystemClipboardSyncHash, StringComparison.Ordinal)
+                || string.Equals(itemHash, _lastUserClipboardHash, StringComparison.Ordinal)
+                || (_lastUserClipboardObservedUtc != default
+                    && _lastUserClipboardObservedUtc > itemCreatedUtc);
+        }
+    }
+
+    private bool HasPendingClipboardUpdate()
+        => CurrentClipboardUpdateGeneration()
+            != System.Threading.Interlocked.Read(ref _settledClipboardUpdateGeneration);
 
     private void RecordSystemClipboardSyncWrite(string text)
     {
@@ -1276,6 +1332,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _statusStore.StatusChanged -= OnStatusChanged;
         _systemClipboardSyncTimer.Stop();
         _systemClipboardSyncTimer.Dispose();
+        _clipboardMonitor.ClipboardUpdated -= OnClipboardUpdated;
+        _clipboardMonitor.ClipboardUpdateProcessed -= OnClipboardUpdateProcessed;
         _clipboardMonitor.TextAvailable -= OnClipboardTextAvailable;
         _historyHotkey.Dispose();
         _notifyIcon.Visible = false;

@@ -79,6 +79,104 @@ public sealed class ClipboardPasteOrchestratorTests
         Assert.DoesNotContain("secret", result.ToString(), StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task ReadRecentAsyncCollapsesDuplicateTextRecordsKeepingNewestCreatedUtc()
+    {
+        var newestCreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_456);
+        var olderCreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_123);
+        var redisClient = new FakeRedisClipReadClient
+        {
+            Records =
+            [
+                CreateRecord(
+                    "downloaded text",
+                    sha256: CreateHash('a'),
+                    createdUtc: newestCreatedUtc,
+                    clipId: "20250101000000456-0000"),
+                CreateRecord(
+                    "downloaded text",
+                    sha256: CreateHash('a'),
+                    createdUtc: olderCreatedUtc,
+                    clipId: "20250101000000123-0001")
+            ]
+        };
+
+        var result = await CreateOrchestrator(EnabledConfig(), redisClient: redisClient)
+            .ReadRecentAsync(20);
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal("downloaded text", item.Text);
+        Assert.Equal(15, item.TextByteLength);
+        Assert.Equal(newestCreatedUtc, item.CreatedUtc);
+    }
+
+    [Fact]
+    public async Task ReadRecentAsyncPreservesOrderForDistinctTextRecords()
+    {
+        var newestCreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_789);
+        var middleCreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_456);
+        var oldestCreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_123);
+        var redisClient = new FakeRedisClipReadClient
+        {
+            Records =
+            [
+                CreateRecord("newest", sha256: CreateHash('b'), createdUtc: newestCreatedUtc),
+                CreateRecord("middle", sha256: CreateHash('c'), createdUtc: middleCreatedUtc),
+                CreateRecord("oldest", sha256: CreateHash('d'), createdUtc: oldestCreatedUtc)
+            ]
+        };
+
+        var result = await CreateOrchestrator(EnabledConfig(), redisClient: redisClient)
+            .ReadRecentAsync(20);
+
+        Assert.Collection(
+            result.Items,
+            item =>
+            {
+                Assert.Equal("newest", item.Text);
+                Assert.Equal(newestCreatedUtc, item.CreatedUtc);
+            },
+            item =>
+            {
+                Assert.Equal("middle", item.Text);
+                Assert.Equal(middleCreatedUtc, item.CreatedUtc);
+            },
+            item =>
+            {
+                Assert.Equal("oldest", item.Text);
+                Assert.Equal(oldestCreatedUtc, item.CreatedUtc);
+            });
+    }
+
+    [Fact]
+    public async Task ReadRecentAsyncFallsBackToExactTextWhenHashIsInvalid()
+    {
+        var newestCreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_456);
+        var olderCreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_123);
+        var redisClient = new FakeRedisClipReadClient
+        {
+            Records =
+            [
+                CreateRecord(
+                    "downloaded text",
+                    sha256: CreateHash('e'),
+                    createdUtc: newestCreatedUtc,
+                    clipId: "20250101000000456-0000"),
+                CreateRecord(
+                    "downloaded text",
+                    sha256: "not-a-valid-sha256",
+                    createdUtc: olderCreatedUtc,
+                    clipId: "20250101000000123-0001")
+            ]
+        };
+
+        var result = await CreateOrchestrator(EnabledConfig(), redisClient: redisClient)
+            .ReadRecentAsync(20);
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal(newestCreatedUtc, item.CreatedUtc);
+    }
+
     private static ClipboardPasteOrchestrator CreateOrchestrator(
         AppConfig? config,
         string? secret = "redis-secret",
@@ -98,16 +196,22 @@ public sealed class ClipboardPasteOrchestratorTests
         UploadEnabled = true
     };
 
-    private static ClipRecord CreateRecord(string text) => new()
+    private static ClipRecord CreateRecord(
+        string text,
+        string sha256 = "hash",
+        DateTimeOffset? createdUtc = null,
+        string clipId = "20250101000000123-0000") => new()
     {
-        ClipId = "20250101000000123-0000",
+        ClipId = clipId,
         SyncNamespace = "dev",
-        CreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_123),
+        CreatedUtc = createdUtc ?? DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_123),
         SourceMachine = "machine",
         Text = text,
         TextByteLength = Encoding.UTF8.GetByteCount(text),
-        Sha256 = "hash"
+        Sha256 = sha256
     };
+
+    private static string CreateHash(char character) => new(character, 64);
 
     private sealed class FakeAppConfigStore(AppConfig? config) : IAppConfigStore
     {

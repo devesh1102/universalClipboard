@@ -2,6 +2,10 @@ namespace UniversalClipboard.Clipboard;
 
 public interface IClipboardMonitor : IDisposable
 {
+    event EventHandler? ClipboardUpdated;
+
+    event EventHandler? ClipboardUpdateProcessed;
+
     event EventHandler<ClipboardTextChangedEventArgs>? TextAvailable;
 
     bool IsRunning { get; }

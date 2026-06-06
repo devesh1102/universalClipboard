@@ -44,6 +44,20 @@ public sealed class WinFormsClipboardTextWriterTests
         Assert.Empty(target.Writes);
     }
 
+    [Fact]
+    public async Task TryWriteTextAsyncSkipsWriteWhenGuardReturnsFalse()
+    {
+        var target = new FakeClipboardTextTarget();
+        var writer = CreateWriter(target);
+
+        var result = await writer.TryWriteTextAsync("hello", shouldWrite: () => false);
+
+        Assert.False(result.Succeeded);
+        Assert.True(result.WasSkipped);
+        Assert.Empty(target.Writes);
+        Assert.Equal(1, target.WriteAttempts);
+    }
+
     private static WinFormsClipboardTextWriter CreateWriter(
         FakeClipboardTextTarget target,
         IClipboardRetryDelay? retryDelay = null) =>
@@ -61,9 +75,14 @@ public sealed class WinFormsClipboardTextWriterTests
 
         public int WriteAttempts { get; private set; }
 
-        public void SetUnicodeText(string text)
+        public ClipboardTextWriteResult SetUnicodeText(string text, Func<bool>? shouldWrite)
         {
             WriteAttempts++;
+            if (shouldWrite is not null && !shouldWrite())
+            {
+                return ClipboardTextWriteResult.Skipped;
+            }
+
             if (_remainingFailures > 0)
             {
                 _remainingFailures--;
@@ -71,6 +90,7 @@ public sealed class WinFormsClipboardTextWriterTests
             }
 
             Writes.Add(text);
+            return ClipboardTextWriteResult.Successful;
         }
     }
 

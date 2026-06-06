@@ -36,6 +36,10 @@ internal sealed class WinFormsClipboardMonitor : IClipboardMonitor
         _debounceTimer.Tick += OnDebounceTimerTick;
     }
 
+    public event EventHandler? ClipboardUpdated;
+
+    public event EventHandler? ClipboardUpdateProcessed;
+
     public event EventHandler<ClipboardTextChangedEventArgs>? TextAvailable;
 
     public bool IsRunning => _isRegistered;
@@ -111,6 +115,7 @@ internal sealed class WinFormsClipboardMonitor : IClipboardMonitor
         }
 
         _debouncer.RecordUpdate(DateTimeOffset.UtcNow);
+        ClipboardUpdated?.Invoke(this, EventArgs.Empty);
         _debounceTimer.Stop();
         _debounceTimer.Start();
     }
@@ -136,6 +141,8 @@ internal sealed class WinFormsClipboardMonitor : IClipboardMonitor
         {
             TextAvailable?.Invoke(this, new ClipboardTextChangedEventArgs(candidate));
         }
+
+        ClipboardUpdateProcessed?.Invoke(this, EventArgs.Empty);
     }
 
     private void EnsureOnUiThread()

@@ -11,8 +11,8 @@ public sealed class ClipboardUploadSuppressionTracker
     private readonly IClipHashProvider _hashProvider;
     private readonly IClock _clock;
     private readonly TimeSpan _suppressionWindow;
-    private string? _suppressedHash;
-    private DateTimeOffset _expiresUtc;
+    private readonly Dictionary<string, DateTimeOffset> _suppressedHashes = new(StringComparer.Ordinal);
+    private readonly object _lock = new();
 
     public ClipboardUploadSuppressionTracker(
         IClipHashProvider hashProvider,
@@ -39,34 +39,52 @@ public sealed class ClipboardUploadSuppressionTracker
     public void SuppressText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        _suppressedHash = _hashProvider.ComputeSha256Hex(text);
-        _expiresUtc = _clock.UtcNow.Add(_suppressionWindow);
+        var hash = _hashProvider.ComputeSha256Hex(text);
+        var now = _clock.UtcNow;
+        var expires = now.Add(_suppressionWindow);
+        lock (_lock)
+        {
+            PruneExpired(now);
+            _suppressedHashes[hash] = expires;
+        }
     }
 
     public void Clear()
     {
-        _suppressedHash = null;
-        _expiresUtc = default;
+        lock (_lock)
+        {
+            _suppressedHashes.Clear();
+        }
     }
 
     public bool ShouldSuppress(ClipboardTextCandidate candidate)
     {
         ArgumentNullException.ThrowIfNull(candidate);
-
-        if (_suppressedHash is null)
+        var hash = _hashProvider.ComputeSha256Hex(candidate.Text);
+        var now = _clock.UtcNow;
+        lock (_lock)
         {
-            return false;
+            PruneExpired(now);
+            return _suppressedHashes.ContainsKey(hash);
         }
+    }
 
-        if (_clock.UtcNow > _expiresUtc)
+    private void PruneExpired(DateTimeOffset now)
+    {
+        List<string>? toRemove = null;
+        foreach (var (hash, expires) in _suppressedHashes)
         {
-            Clear();
-            return false;
+            if (now > expires)
+            {
+                (toRemove ??= []).Add(hash);
+            }
         }
-
-        return string.Equals(
-            _suppressedHash,
-            _hashProvider.ComputeSha256Hex(candidate.Text),
-            StringComparison.Ordinal);
+        if (toRemove is not null)
+        {
+            foreach (var key in toRemove)
+            {
+                _suppressedHashes.Remove(key);
+            }
+        }
     }
 }

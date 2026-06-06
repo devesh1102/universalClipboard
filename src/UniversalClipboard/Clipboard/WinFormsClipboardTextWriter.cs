@@ -6,17 +6,24 @@ using FormsClipboard = System.Windows.Forms.Clipboard;
 
 namespace UniversalClipboard.Clipboard;
 
-public sealed record ClipboardTextWriteResult(bool Succeeded)
+public sealed record ClipboardTextWriteResult(bool Succeeded, bool WasSkipped = false)
 {
     public static ClipboardTextWriteResult Successful { get; } = new(true);
 
     public static ClipboardTextWriteResult Failed { get; } = new(false);
+
+    public static ClipboardTextWriteResult Skipped { get; } = new(false, WasSkipped: true);
 }
 
 public interface IClipboardTextWriter
 {
     Task<ClipboardTextWriteResult> TryWriteTextAsync(
         string text,
+        CancellationToken cancellationToken = default);
+
+    Task<ClipboardTextWriteResult> TryWriteTextAsync(
+        string text,
+        Func<bool> shouldWrite,
         CancellationToken cancellationToken = default);
 }
 
@@ -64,6 +71,21 @@ public sealed class WinFormsClipboardTextWriter : IClipboardTextWriter
     public Task<ClipboardTextWriteResult> TryWriteTextAsync(
         string text,
         CancellationToken cancellationToken = default)
+        => TryWriteTextCoreAsync(text, shouldWrite: null, cancellationToken);
+
+    public Task<ClipboardTextWriteResult> TryWriteTextAsync(
+        string text,
+        Func<bool> shouldWrite,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(shouldWrite);
+        return TryWriteTextCoreAsync(text, shouldWrite, cancellationToken);
+    }
+
+    private Task<ClipboardTextWriteResult> TryWriteTextCoreAsync(
+        string text,
+        Func<bool>? shouldWrite,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(text);
 
@@ -72,8 +94,7 @@ public sealed class WinFormsClipboardTextWriter : IClipboardTextWriter
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                _target.SetUnicodeText(text);
-                return Task.FromResult(ClipboardTextWriteResult.Successful);
+                return Task.FromResult(_target.SetUnicodeText(text, shouldWrite));
             }
             catch (ExternalException) when (attempt < _maxAttempts)
             {
@@ -99,7 +120,7 @@ public sealed class WinFormsClipboardTextWriter : IClipboardTextWriter
 
 internal interface IClipboardTextTarget
 {
-    void SetUnicodeText(string text);
+    ClipboardTextWriteResult SetUnicodeText(string text, Func<bool>? shouldWrite);
 }
 
 internal sealed class WinFormsClipboardTextTarget : IClipboardTextTarget
@@ -111,7 +132,7 @@ internal sealed class WinFormsClipboardTextTarget : IClipboardTextTarget
         _marshalControl = marshalControl ?? throw new ArgumentNullException(nameof(marshalControl));
     }
 
-    public void SetUnicodeText(string text)
+    public ClipboardTextWriteResult SetUnicodeText(string text, Func<bool>? shouldWrite)
     {
         if (_marshalControl.IsDisposed)
         {
@@ -120,13 +141,22 @@ internal sealed class WinFormsClipboardTextTarget : IClipboardTextTarget
 
         if (_marshalControl.InvokeRequired)
         {
-            _marshalControl.Invoke((Action)(() => SetUnicodeTextCore(text)));
-            return;
+            return (ClipboardTextWriteResult)_marshalControl.Invoke(
+                (Func<ClipboardTextWriteResult>)(() => SetUnicodeTextCore(text, shouldWrite)));
         }
 
-        SetUnicodeTextCore(text);
+        return SetUnicodeTextCore(text, shouldWrite);
     }
 
-    private static void SetUnicodeTextCore(string text) =>
+    private static ClipboardTextWriteResult SetUnicodeTextCore(string text, Func<bool>? shouldWrite)
+    {
+        if (shouldWrite is not null && !shouldWrite())
+        {
+            return ClipboardTextWriteResult.Skipped;
+        }
+
         FormsClipboard.SetText(text, TextDataFormat.UnicodeText);
+
+        return ClipboardTextWriteResult.Successful;
+    }
 }
