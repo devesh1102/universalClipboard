@@ -26,11 +26,21 @@ universalClipboard watches local clipboard text, uploads it to Redis, and gives 
 ## Requirements
 
 - Windows 10/11.
-- .NET 8 SDK for building from source.
 - Azure Cache for Redis or Azure Managed Redis with TLS enabled.
 - A Redis access key or compatible connection string.
+- .NET 8 SDK only if you want to build from source.
 
-## Quick start
+## Download installer
+
+For normal installation, download the latest setup executable from [GitHub Releases](https://github.com/devesh1102/universalClipboard/releases/latest).
+
+Download `UniversalClipboard-Setup-<version>.exe`, run it, and approve the Windows administrator prompt. The installer places the app under `C:\Program Files\UniversalClipboard`, creates the Start Menu shortcut and uninstaller, then launches the tray app.
+
+Release binaries are intentionally published as GitHub Release assets instead of being committed into the source repository.
+
+## Build and run from source
+
+Use these steps only if you want to build the app locally instead of installing a release build.
 
 1. Build the app:
 
