@@ -75,6 +75,21 @@ public sealed class RedisClipReaderTests
         Assert.Equal(["first", "second"], records.Select(static record => record.Text));
     }
 
+    [Fact]
+    public async Task ReadRecentAsyncSkipsFileBundleRecordsUntilFilePasteIsSupported()
+    {
+        var reader = new RedisClipReader(new FakeRedisSortedSetReadClient(
+            [
+                CreateFileBundleRecord().ToJson(),
+                CreateRecord("text").ToJson()
+            ]));
+
+        var records = await reader.ReadRecentAsync("dev", maxClipCount: 1);
+
+        var record = Assert.Single(records);
+        Assert.Equal("text", record.Text);
+    }
+
     private static ClipRecord CreateRecord(
         string text,
         string syncNamespace = "dev") => new()
@@ -86,6 +101,33 @@ public sealed class RedisClipReaderTests
             Text = text,
             TextByteLength = System.Text.Encoding.UTF8.GetByteCount(text),
             Sha256 = "hash"
+        };
+
+    private static ClipRecord CreateFileBundleRecord(
+        string syncNamespace = "dev") => new()
+        {
+            ClipId = "20250101000000123-0001",
+            SyncNamespace = syncNamespace,
+            CreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(1_735_689_600_124),
+            SourceMachine = "machine",
+            Kind = ClipKind.FileBundle,
+            ContentType = ClipRecord.FileBundleContentType,
+            FileBundle = new FileBundleClipPayload
+            {
+                BlobName = "dev/20250101000000123-0001/files.zip",
+                TotalByteLength = 5,
+                FileCount = 1,
+                Sha256 = "bundle-hash",
+                Files =
+                [
+                    new FileBundleEntry
+                    {
+                        RelativePath = "file.txt",
+                        ByteLength = 5,
+                        Sha256 = "file-hash"
+                    }
+                ]
+            }
         };
 
     private sealed class FakeRedisSortedSetReadClient(

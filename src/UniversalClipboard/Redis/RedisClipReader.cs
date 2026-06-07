@@ -141,6 +141,7 @@ public sealed class RedisClipReader
         {
             var parsedRecord = ClipRecord.FromJson(memberJson);
             if (!string.Equals(parsedRecord.SyncNamespace, syncNamespace, StringComparison.Ordinal)
+                || parsedRecord.Kind != ClipKind.Text
                 || !string.Equals(parsedRecord.ContentType, ClipRecord.TextPlainContentType, StringComparison.Ordinal)
                 || string.IsNullOrWhiteSpace(parsedRecord.Text)
                 || parsedRecord.TextByteLength != Encoding.UTF8.GetByteCount(parsedRecord.Text))

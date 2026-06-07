@@ -274,6 +274,7 @@ PHASE-1A-UPLOAD-ONLY.md        Original phase plan and design notes
 
 - Redis Pub/Sub or Streams for near-real-time cache updates.
 - Persistent encrypted local history.
+- File/image clipboard sync backed by Azure Blob Storage for bounded binary payloads.
 - HTML/rich-text clipboard support.
 - Better installer and signed release build.
 - Full settings window.

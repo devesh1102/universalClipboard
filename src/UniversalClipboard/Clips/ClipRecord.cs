@@ -5,23 +5,29 @@ namespace UniversalClipboard.Clips;
 public sealed record ClipRecord
 {
     public const string TextPlainContentType = "text/plain";
+    public const string FileBundleContentType = "application/vnd.universalclipboard.file-bundle+json";
     public const int CurrentSchemaVersion = 1;
+    public const int MinSupportedSchemaVersion = 1;
 
-    public required string ClipId { get; init; }
+    public string ClipId { get; init; } = string.Empty;
 
-    public required string SyncNamespace { get; init; }
+    public string SyncNamespace { get; init; } = string.Empty;
 
-    public required DateTimeOffset CreatedUtc { get; init; }
+    public DateTimeOffset CreatedUtc { get; init; }
 
-    public required string SourceMachine { get; init; }
+    public string SourceMachine { get; init; } = string.Empty;
+
+    public ClipKind Kind { get; init; } = ClipKind.Text;
 
     public string ContentType { get; init; } = TextPlainContentType;
 
-    public required string Text { get; init; }
+    public string Text { get; init; } = string.Empty;
 
-    public required int TextByteLength { get; init; }
+    public int TextByteLength { get; init; }
 
-    public required string Sha256 { get; init; }
+    public string Sha256 { get; init; } = string.Empty;
+
+    public FileBundleClipPayload? FileBundle { get; init; }
 
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
 
