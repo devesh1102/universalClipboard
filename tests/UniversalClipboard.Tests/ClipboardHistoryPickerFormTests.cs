@@ -207,6 +207,48 @@ public sealed class ClipboardHistoryPickerFormTests
         });
     }
 
+    [Theory]
+    [InlineData("Paste temporary path", "PastePath")]
+    [InlineData("Save as...", "SaveAs")]
+    [InlineData("Paste image", "PasteImage")]
+    [InlineData("Paste file", "PasteFile")]
+    public void VisibleImageMenuDispatchesActionBeforeItIsDisposed(string label, string action)
+    {
+        RunSta(() =>
+        {
+            using var form = new ClipboardHistoryPickerForm();
+            var image = ClipboardHistoryItem.FromImage(new ImageClip
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                FileName = "example.png",
+                ContentType = "image/png",
+                CreatedUtc = DateTimeOffset.UtcNow,
+                IsFile = true
+            });
+            form.ShowResult(ClipboardHistoryReadResult.Found([image], "example"));
+            var root = Assert.IsType<TableLayoutPanel>(form.Controls[0]);
+            var list = Assert.IsType<ListBox>(root.GetControlFromPosition(0, 1));
+            list.SelectedIndex = 0;
+            ClipboardHistoryItemSelectedEventArgs? result = null;
+            form.ItemSelected += (_, args) => result = args;
+            var showMenu = typeof(ClipboardHistoryPickerForm)
+                .GetMethod("ShowImageMenu", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            using var menu = Assert.IsType<ContextMenuStrip>(
+                showMenu.Invoke(form, [image.Image, Point.Empty]));
+            Assert.True(menu.Visible);
+
+            var item = Assert.Single(menu.Items.Cast<ToolStripItem>(), item => item.Text == label);
+            item.PerformClick();
+
+            Assert.NotNull(result);
+            Assert.Same(image, result.Item);
+            Assert.Equal(Enum.Parse<ClipboardHistoryAction>(action), result.Action);
+            Assert.False(menu.Visible);
+            Application.DoEvents();
+            Assert.True(menu.IsDisposed);
+        });
+    }
+
     private static void RunSta(Action action)
     {
         Exception? error = null;

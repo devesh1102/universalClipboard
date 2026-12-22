@@ -470,11 +470,13 @@ internal sealed class ClipboardHistoryPickerForm : Form
         }
     }
 
-    private void ShowImageMenu(ImageClip image, Point location)
+    private ContextMenuStrip ShowImageMenu(ImageClip image, Point location)
     {
         var menu = CreateImageMenu(image);
-        menu.Closed += (_, _) => menu.Dispose();
+        // WinForms finishes closing the menu before invoking the clicked item's handler.
+        menu.Closed += (_, _) => menu.BeginInvoke(new Action(menu.Dispose));
         menu.Show(_itemsListBox, location);
+        return menu;
     }
 
     private ContextMenuStrip CreateImageMenu(ImageClip image)
