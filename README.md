@@ -40,6 +40,17 @@ Download `UniversalClipboard-Setup-<version>.exe`, run it, and approve the Windo
 
 Release binaries are intentionally published as GitHub Release assets instead of being committed into the source repository.
 
+### Publishing a release
+
+Push a version tag on the commit you want to release:
+
+```powershell
+git tag v1.0.10
+git push origin v1.0.10
+```
+
+The Release workflow runs the tests, builds the self-contained Windows x64 installer, and publishes it to GitHub Releases with generated release notes. The tag supplies the application and installer version. Use a new version for each release; tags such as `v1.1.0-beta.1` publish a prerelease instead. Ordinary branch pushes run CI without publishing a release.
+
 ## Build and run from source
 
 Use these steps only if you want to build the app locally instead of installing a release build.
