@@ -22,9 +22,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
     private readonly TextBox _searchTextBox;
     private readonly Label _statusLabel;
     private readonly Label _hintLabel;
-    private readonly FlowLayoutPanel _imageActions;
     private readonly FlowLayoutPanel _imageSetupPanel;
-    private readonly Button _pasteFileButton;
     private readonly Dictionary<string, Button> _filterButtons = new(StringComparer.Ordinal);
     private readonly Font _detailFont;
     private readonly Font _badgeFont;
@@ -54,7 +52,6 @@ internal sealed class ClipboardHistoryPickerForm : Form
         MinimizeBox = false;
         TopMost = true;
         ClientSize = new Size(590, 550);
-        AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
         KeyPreview = true;
         BackColor = WindowBackground;
@@ -68,14 +65,13 @@ internal sealed class ClipboardHistoryPickerForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 4,
             BackColor = WindowBackground,
             Padding = new Padding(16, 14, 16, 10)
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -189,24 +185,8 @@ internal sealed class ClipboardHistoryPickerForm : Form
             ForeColor = SecondaryText,
             Font = _detailFont,
             Margin = new Padding(0, 10, 0, 0),
-            Text = "Enter: paste   |   Right-click images: options   |   Esc: close"
+            Text = "Click to paste   |   Image menu: more options   |   Esc: close"
         };
-
-        _imageActions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = WindowBackground,
-            Margin = new Padding(0, 8, 0, 0),
-            Visible = false,
-            WrapContents = true
-        };
-        _pasteFileButton = CreateActionButton("Paste file", ClipboardHistoryAction.PasteFile);
-        _imageActions.Controls.Add(_pasteFileButton);
-        _imageActions.Controls.Add(CreateActionButton("Paste image", ClipboardHistoryAction.PasteImage));
-        _imageActions.Controls.Add(CreateActionButton("Paste path", ClipboardHistoryAction.PastePath));
-        _imageActions.Controls.Add(CreateActionButton("Save as...", ClipboardHistoryAction.SaveAs));
 
         _imageSetupPanel = new FlowLayoutPanel
         {
@@ -247,15 +227,6 @@ internal sealed class ClipboardHistoryPickerForm : Form
         };
 
         _itemsListBox.MouseClick += ItemsListBox_MouseClick;
-        _itemsListBox.SelectedIndexChanged += (_, _) =>
-        {
-            var image = (_itemsListBox.SelectedItem as PickerItem)?.Item.Image;
-            _imageActions.Visible = image is not null;
-            _pasteFileButton.Visible = image?.IsFile == true;
-            _hintLabel.Text = image is null
-                ? "Enter: paste   |   Right-click images: options   |   Esc: close"
-                : "Paste path is temporary   |   Right-click: options   |   Esc: close";
-        };
         _itemsListBox.KeyDown += ItemsListBox_KeyDown;
         _itemsListBox.DrawItem += ItemsListBox_DrawItem;
         _itemsListBox.FontChanged += (_, _) =>
@@ -270,9 +241,8 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
         root.Controls.Add(headerPanel, 0, 0);
         root.Controls.Add(_itemsListBox, 0, 1);
-        root.Controls.Add(_imageActions, 0, 2);
-        root.Controls.Add(_imageSetupPanel, 0, 3);
-        root.Controls.Add(_hintLabel, 0, 4);
+        root.Controls.Add(_imageSetupPanel, 0, 2);
+        root.Controls.Add(_hintLabel, 0, 3);
         Controls.Add(root);
         FormClosed += (_, _) =>
         {
@@ -290,27 +260,6 @@ internal sealed class ClipboardHistoryPickerForm : Form
     public event EventHandler<ClipboardHistoryItemSelectedEventArgs>? ItemSelected;
 
     public event EventHandler? ImageSyncConfigurationRequested;
-
-    private Button CreateActionButton(string text, ClipboardHistoryAction action)
-    {
-        var button = new Button
-        {
-            Text = text,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlatStyle = FlatStyle.Flat,
-            ForeColor = PrimaryText,
-            BackColor = PanelBackground,
-            Margin = new Padding(0, 0, 6, 0),
-            Padding = new Padding(9, 4, 9, 4),
-            UseVisualStyleBackColor = false
-        };
-        button.FlatAppearance.BorderSize = 0;
-        button.FlatAppearance.MouseOverBackColor = CardSelectedBackground;
-        button.FlatAppearance.MouseDownBackColor = CardSelectedBackground;
-        button.Click += (_, _) => SelectCurrentItem(action);
-        return button;
-    }
 
     private void SelectFilter(string filter)
     {
@@ -483,6 +432,14 @@ internal sealed class ClipboardHistoryPickerForm : Form
             SelectCurrentItem();
             e.Handled = true;
         }
+        else if ((e.KeyCode == Keys.Apps || (e.KeyCode == Keys.F10 && e.Shift))
+            && _itemsListBox.SelectedItem is PickerItem { Item.Image: { } image })
+        {
+            var bounds = GetImageMenuBounds(_itemsListBox.GetItemRectangle(_itemsListBox.SelectedIndex));
+            ShowImageMenu(image, new Point(bounds.Left, bounds.Bottom));
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        }
     }
 
     private void ItemsListBox_MouseClick(object? sender, MouseEventArgs e)
@@ -499,27 +456,46 @@ internal sealed class ClipboardHistoryPickerForm : Form
         }
 
         _itemsListBox.SelectedIndex = clickedIndex;
-        if (e.Button == MouseButtons.Right && _itemsListBox.SelectedItem is PickerItem { Item.Image: not null } imageItem)
+        if (_itemsListBox.SelectedItem is PickerItem { Item.Image: { } image }
+            && (e.Button == MouseButtons.Right
+                || GetImageMenuBounds(_itemsListBox.GetItemRectangle(clickedIndex)).Contains(e.Location)))
         {
-            var menu = new ContextMenuStrip();
-            if (imageItem.Item.Image!.IsFile)
-            {
-                menu.Items.Add("Paste file", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PasteFile));
-            }
-            menu.Items.Add("Paste image", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PasteImage));
-            menu.Items.Add("Paste temporary path", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PastePath));
-            menu.Items.Add("Save as...", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.SaveAs));
-            menu.Closed += (_, _) => menu.Dispose();
-            menu.Show(_itemsListBox, e.Location);
+            ShowImageMenu(image, e.Location);
             return;
         }
 
-        if (e.Button != MouseButtons.Left)
+        if (e.Button == MouseButtons.Left)
         {
-            return;
+            SelectCurrentItem();
         }
+    }
 
-        SelectCurrentItem();
+    private void ShowImageMenu(ImageClip image, Point location)
+    {
+        var menu = CreateImageMenu(image);
+        menu.Closed += (_, _) => menu.Dispose();
+        menu.Show(_itemsListBox, location);
+    }
+
+    private ContextMenuStrip CreateImageMenu(ImageClip image)
+    {
+        var menu = new ContextMenuStrip();
+        if (image.IsFile)
+        {
+            menu.Items.Add("Paste file", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PasteFile));
+        }
+        menu.Items.Add("Paste image", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PasteImage));
+        menu.Items.Add("Paste temporary path", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PastePath));
+        menu.Items.Add("Save as...", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.SaveAs));
+        return menu;
+    }
+
+    private Rectangle GetImageMenuBounds(Rectangle itemBounds)
+    {
+        var cardBounds = Rectangle.Inflate(itemBounds, 0, -4);
+        var size = Math.Min(cardBounds.Height - 8, Math.Max(32, Font.Height + 10));
+        return new Rectangle(cardBounds.Right - size - 4,
+            cardBounds.Top + (cardBounds.Height - size) / 2, size, size);
     }
 
     private void SearchTextBox_KeyDown(object? sender, KeyEventArgs e)
@@ -667,12 +643,31 @@ internal sealed class ClipboardHistoryPickerForm : Form
         }
 
         var contentLeft = tileBounds.Right + 12;
-        var timeWidth = Math.Max(64, TextRenderer.MeasureText(item.LocalTime, _detailFont).Width);
-        var timeBounds = new Rectangle(cardBounds.Right - timeWidth - 12, cardBounds.Top + 9, timeWidth, Font.Height + 4);
+        var contentRight = cardBounds.Right - 12;
+        if (item.Item.Image is not null)
+        {
+            var menuBounds = GetImageMenuBounds(e.Bounds);
+            contentRight = menuBounds.Left - 8;
+            using var menuPath = CreateRoundedRectangle(menuBounds, 6);
+            using var menuBackground = new SolidBrush(PanelBackground);
+            using var menuDots = new SolidBrush(PrimaryText);
+            e.Graphics.FillPath(menuBackground, menuPath);
+            var diameter = Math.Clamp(Font.Height / 7, 3, 5);
+            var centerX = menuBounds.Left + (menuBounds.Width - diameter) / 2;
+            var centerY = menuBounds.Top + (menuBounds.Height - diameter) / 2;
+            for (var offset = -1; offset <= 1; offset++)
+            {
+                e.Graphics.FillEllipse(menuDots, centerX, centerY + offset * (diameter + 2), diameter, diameter);
+            }
+        }
+
+        var timeWidth = Math.Min(Math.Max(0, contentRight - contentLeft),
+            Math.Max(64, TextRenderer.MeasureText(item.LocalTime, _detailFont).Width));
+        var timeBounds = new Rectangle(contentRight - timeWidth, cardBounds.Top + 9, timeWidth, Font.Height + 4);
         var contentWidth = Math.Max(0, timeBounds.Left - contentLeft - 8);
         var previewBounds = new Rectangle(contentLeft, cardBounds.Top + 8, contentWidth, Font.Height + 6);
         var detailBounds = new Rectangle(contentLeft, cardBounds.Top + cardBounds.Height / 2,
-            cardBounds.Right - contentLeft - 12, _detailFont.Height + 6);
+            Math.Max(0, contentRight - contentLeft), _detailFont.Height + 6);
         TextRenderer.DrawText(
             e.Graphics,
             item.Preview,

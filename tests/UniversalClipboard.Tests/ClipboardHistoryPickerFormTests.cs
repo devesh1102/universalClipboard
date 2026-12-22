@@ -30,6 +30,8 @@ public sealed class ClipboardHistoryPickerFormTests
             using var font = new Font("Segoe UI", fontSize);
             form.Font = font;
             _ = form.Handle;
+            form.PerformAutoScale();
+            Assert.Equal(new Size(590, 550), form.ClientSize);
             form.Scale(new SizeF(scale, scale));
             form.PerformLayout();
             var root = Assert.IsType<TableLayoutPanel>(form.Controls[0]);
@@ -41,7 +43,7 @@ public sealed class ClipboardHistoryPickerFormTests
             var filters = Assert.IsType<FlowLayoutPanel>(toolbar.GetControlFromPosition(1, 0));
             filters.PerformLayout();
             var search = Assert.IsType<Panel>(toolbar.GetControlFromPosition(0, 0));
-            var footer = Assert.IsType<Label>(root.GetControlFromPosition(0, 4));
+            var footer = Assert.IsType<Label>(root.GetControlFromPosition(0, 3));
             var items = Assert.IsType<ListBox>(root.GetControlFromPosition(0, 1));
 
             Assert.Equal(1d, form.Opacity);
@@ -110,7 +112,7 @@ public sealed class ClipboardHistoryPickerFormTests
     }
 
     [Fact]
-    public void ImageActionsRequireExplicitSelectionAndClearForText()
+    public void KeyboardCanSelectAndPasteImage()
     {
         RunSta(() =>
         {
@@ -128,31 +130,80 @@ public sealed class ClipboardHistoryPickerFormTests
 
             var root = Assert.IsType<TableLayoutPanel>(form.Controls[0]);
             var list = Assert.IsType<ListBox>(root.GetControlFromPosition(0, 1));
-            var hint = Assert.IsType<Label>(root.GetControlFromPosition(0, 4));
             var header = Assert.IsType<TableLayoutPanel>(root.GetControlFromPosition(0, 0));
             var toolbar = Assert.IsType<TableLayoutPanel>(header.GetControlFromPosition(0, 2));
             var searchPanel = Assert.IsType<Panel>(toolbar.GetControlFromPosition(0, 0));
             var search = Assert.IsType<TextBox>(Assert.Single(searchPanel.Controls.Cast<Control>()));
 
             Assert.Equal(-1, list.SelectedIndex);
-            Assert.DoesNotContain("temporary", hint.Text);
 
             typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(search, [new KeyEventArgs(Keys.Down)]);
             Assert.Equal(0, list.SelectedIndex);
-            Assert.Contains("temporary", hint.Text);
 
             list.SelectedIndex = 1;
-            Assert.DoesNotContain("temporary", hint.Text);
             search.Text = "example.png";
             Assert.Equal(-1, list.SelectedIndex);
-            Assert.DoesNotContain("temporary", hint.Text);
 
             ClipboardHistoryItem? pasted = null;
             form.ItemSelected += (_, args) => pasted = args.Item;
             typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(search, [new KeyEventArgs(Keys.Enter)]);
             Assert.Same(image, pasted);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ClickingImagePastesAndMenuProvidesImageActions(bool isFile)
+    {
+        RunSta(() =>
+        {
+            using var form = new ClipboardHistoryPickerForm();
+            var image = ClipboardHistoryItem.FromImage(new ImageClip
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                FileName = "example.png",
+                ContentType = "image/png",
+                CreatedUtc = DateTimeOffset.UtcNow,
+                IsFile = isFile
+            });
+            var text = new ClipboardHistoryItem("text", 4, DateTimeOffset.UtcNow);
+            form.ShowResult(ClipboardHistoryReadResult.Found([image, text], "example"));
+            var root = Assert.IsType<TableLayoutPanel>(form.Controls[0]);
+            var list = Assert.IsType<ListBox>(root.GetControlFromPosition(0, 1));
+            _ = list.Handle;
+            ClipboardHistoryItemSelectedEventArgs? result = null;
+            form.ItemSelected += (_, args) => result = args;
+            var mouseClick = typeof(Control).GetMethod("OnMouseClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var imagePoint = list.GetItemRectangle(0).Location;
+
+            mouseClick.Invoke(list, [new MouseEventArgs(MouseButtons.Left, 1, imagePoint.X + 2, imagePoint.Y + 2, 0)]);
+            Assert.Equal(0, list.SelectedIndex);
+            Assert.Same(image, result!.Item);
+            Assert.Equal(ClipboardHistoryAction.Default, result.Action);
+
+            result = null;
+            var getMenuBounds = typeof(ClipboardHistoryPickerForm)
+                .GetMethod("GetImageMenuBounds", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var menuBounds = (Rectangle)getMenuBounds.Invoke(form, [list.GetItemRectangle(0)])!;
+            Assert.True(list.GetItemRectangle(0).Contains(menuBounds));
+            Assert.False(menuBounds.Contains(imagePoint.X + 2, imagePoint.Y + 2));
+            var createMenu = typeof(ClipboardHistoryPickerForm)
+                .GetMethod("CreateImageMenu", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            using var menu = Assert.IsType<ContextMenuStrip>(createMenu.Invoke(form, [image.Image]));
+            Assert.Equal(isFile, menu.Items.Cast<ToolStripItem>().Any(item => item.Text == "Paste file"));
+            var pastePath = Assert.Single(menu.Items.Cast<ToolStripItem>(), item => item.Text == "Paste temporary path");
+            pastePath.PerformClick();
+            Assert.Same(image, result!.Item);
+            Assert.Equal(ClipboardHistoryAction.PastePath, result.Action);
+
+            result = null;
+            var textPoint = list.GetItemRectangle(1).Location;
+            mouseClick.Invoke(list, [new MouseEventArgs(MouseButtons.Left, 1, textPoint.X + 2, textPoint.Y + 2, 0)]);
+            Assert.Same(text, result!.Item);
+            Assert.Equal(ClipboardHistoryAction.Default, result.Action);
         });
     }
 

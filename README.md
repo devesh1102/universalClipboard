@@ -171,7 +171,7 @@ Press `Alt+V` by default.
 - Type in the search box to filter history.
 - Press `Enter` to paste the selected item.
 - Press `Esc` to close.
-- Use **All**, **Text**, or **Images** to filter. Image actions are shown when an image is selected.
+- Use **All**, **Text**, or **Images** to filter. Use an image's three-dot menu for additional actions.
 
 The picker tries to open near the active text caret. Some modern apps do not expose their caret through classic Windows APIs, so universalClipboard falls back to the mouse position.
 
@@ -185,7 +185,7 @@ Image sync is disabled by default and requires configuration on each upgraded ma
 
 The connection string or SAS URL is stored in Windows Credential Manager, with a separate DPAPI fallback file, not in Redis or JSON. Storage account keys generally grant broader access than a container-scoped SAS; use a dedicated account or appropriately scoped, expiring credentials. Avoid copying credentials while clipboard uploads are active. The image settings are kept separately from the original application configuration so older versions can still read their configuration.
 
-Copied image pixels are encoded as PNG. PNG and JPEG files copied in Explorer retain their original bytes and filename. In history, click a screenshot to paste its pixels or a copied image file to paste a file reference. Select an image to access **Paste image**, **Paste file** (for file entries), **Paste path**, and **Save as...**.
+Copied image pixels are encoded as PNG. PNG and JPEG files copied in Explorer retain their original bytes and filename. In history, click an image or press Enter to paste its default representation: pixels for screenshots or a file reference for copied image files. Use the image's three-dot menu, right-click, or the keyboard context-menu key to access **Paste image**, **Paste file** (for file entries), **Paste temporary path**, and **Save as...**.
 
 **Paste path** points to a per-user local cache, not a path on other machines. Cached files older than seven days are cleaned up on application startup; use **Save as...** for a permanent copy. Automatic Windows clipboard polling remains text-only.
 
