@@ -2,29 +2,49 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using UniversalClipboard.Images;
 using UniversalClipboard.Pasting;
 
 namespace UniversalClipboard;
 
 internal sealed class ClipboardHistoryPickerForm : Form
 {
-    private static readonly Color WindowBackground = Color.FromArgb(6, 6, 8);
-    private static readonly Color PanelBackground = Color.FromArgb(12, 12, 16);
-    private static readonly Color CardBackground = Color.FromArgb(18, 18, 23);
-    private static readonly Color CardSelectedBackground = Color.FromArgb(37, 99, 235);
-    private static readonly Color PrimaryText = Color.FromArgb(244, 244, 245);
-    private static readonly Color SecondaryText = Color.FromArgb(161, 161, 170);
-    private static readonly Color AccentText = Color.FromArgb(147, 197, 253);
+    private readonly PickerTheme _theme;
+    private Color WindowBackground => _theme.WindowBackground;
+    private Color PanelBackground => _theme.PanelBackground;
+    private Color CardBackground => _theme.CardBackground;
+    private Color CardSelectedBackground => _theme.CardSelectedBackground;
+    private Color PrimaryText => _theme.PrimaryText;
+    private Color SecondaryText => _theme.SecondaryText;
+    private Color AccentText => _theme.AccentText;
 
     private readonly ListBox _itemsListBox;
     private readonly TextBox _searchTextBox;
     private readonly Label _statusLabel;
     private readonly Label _hintLabel;
+    private readonly FlowLayoutPanel _imageActions;
+    private readonly FlowLayoutPanel _imageSetupPanel;
+    private readonly Button _pasteFileButton;
+    private readonly Dictionary<string, Button> _filterButtons = new(StringComparer.Ordinal);
+    private readonly Font _detailFont;
+    private readonly Font _badgeFont;
     private readonly List<PickerItem> _allItems = [];
+    private readonly ImageClipService? _imageService;
+    private readonly Dictionary<string, Image> _thumbnails = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _thumbnailPending = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _thumbnailFailed = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _thumbnailGate = new(2, 2);
+    private readonly CancellationTokenSource _thumbnailCancellation = new();
+    private string _kindFilter = "All";
+    private bool? _imageSyncEnabled;
+    private bool _imageSyncUnavailable;
+    private bool _hasShownHistory;
     private string _listStatusText = "Select an item to paste it into the previous window.";
 
-    public ClipboardHistoryPickerForm()
+    public ClipboardHistoryPickerForm(ImageClipService? imageService = null, PickerTheme? theme = null)
     {
+        _imageService = imageService;
+        _theme = theme ?? PickerTheme.Current();
         Text = "UniversalClipboard History";
         ShowIcon = false;
         ShowInTaskbar = false;
@@ -33,65 +53,186 @@ internal sealed class ClipboardHistoryPickerForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         TopMost = true;
-        ClientSize = new Size(560, 440);
+        ClientSize = new Size(590, 550);
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
         KeyPreview = true;
         BackColor = WindowBackground;
         ForeColor = PrimaryText;
         Font = new Font("Segoe UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
-        Opacity = 0.94D;
+        _detailFont = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        _badgeFont = new Font("Segoe UI Semibold", 9F, FontStyle.Bold, GraphicsUnit.Point);
         DoubleBuffered = true;
 
-        var headerPanel = new Panel
+        var root = new TableLayoutPanel
         {
-            Dock = DockStyle.Top,
-            Height = 120,
-            BackColor = PanelBackground,
-            Padding = new Padding(14, 12, 14, 10)
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 5,
+            BackColor = WindowBackground,
+            Padding = new Padding(16, 14, 16, 10)
         };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var headerPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 3,
+            Margin = Padding.Empty
+        };
+        headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        for (var row = 0; row < headerPanel.RowCount; row++)
+        {
+            headerPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
 
         var titleLabel = new Label
         {
-            Dock = DockStyle.Top,
-            Height = 28,
+            AutoSize = true,
             ForeColor = PrimaryText,
-            Font = new Font("Segoe UI Semibold", 13F, FontStyle.Bold, GraphicsUnit.Point),
-            Text = "UniversalClipboard History"
+            Font = new Font("Segoe UI Semibold", 14F, FontStyle.Bold, GraphicsUnit.Point),
+            Margin = new Padding(0, 0, 0, 2),
+            Text = "Clipboard history"
         };
 
         var searchPanel = new Panel
         {
-            Dock = DockStyle.Bottom,
-            Height = 36,
-            BackColor = CardBackground,
-            Padding = new Padding(10, 8, 10, 4)
+            Dock = DockStyle.Fill,
+            Height = Math.Max(38, Font.Height + 16),
+            BackColor = PanelBackground,
+            Margin = Padding.Empty,
+            Padding = new Padding(12, 8, 12, 6)
         };
+
+        var filters = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = WindowBackground,
+            Margin = new Padding(8, 0, 0, 0),
+            WrapContents = false
+        };
+        foreach (var filter in new[] { "All", "Text", "Images" })
+        {
+            var button = new Button
+            {
+                Text = filter,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = PrimaryText,
+                BackColor = PanelBackground,
+                Margin = new Padding(0, 0, 6, 0),
+                Padding = new Padding(8, 4, 8, 4),
+                UseVisualStyleBackColor = false,
+                TabStop = true
+            };
+            button.FlatAppearance.BorderSize = 0;
+            button.FlatAppearance.MouseOverBackColor = CardSelectedBackground;
+            button.FlatAppearance.MouseDownBackColor = CardSelectedBackground;
+            button.Click += (_, _) => SelectFilter(filter);
+            _filterButtons.Add(filter, button);
+            filters.Controls.Add(button);
+        }
+        UpdateFilterButtons();
+
+        var searchAndFilters = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        searchAndFilters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        searchAndFilters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        searchAndFilters.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        searchAndFilters.Controls.Add(searchPanel, 0, 0);
+        searchAndFilters.Controls.Add(filters, 1, 0);
 
         _statusLabel = new Label
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            AutoSize = false,
+            Height = Math.Max(24, Font.Height + 4),
+            AutoEllipsis = true,
+            Margin = new Padding(0, 0, 0, 8),
             ForeColor = SecondaryText,
-            Text = "Loading Redis clipboard history..."
+            Text = "Loading clipboard history..."
         };
 
         _searchTextBox = new TextBox
         {
             BorderStyle = BorderStyle.None,
             Dock = DockStyle.Fill,
-            BackColor = CardBackground,
+            BackColor = PanelBackground,
             ForeColor = PrimaryText,
-            PlaceholderText = "Search history",
+            PlaceholderText = "Search clipboard history",
             Enabled = false
         };
 
         _hintLabel = new Label
         {
-            Dock = DockStyle.Bottom,
-            Height = 30,
+            Dock = DockStyle.Top,
+            AutoSize = true,
             BackColor = WindowBackground,
             ForeColor = SecondaryText,
-            Padding = new Padding(14, 6, 14, 4),
-            Text = "Click paste | Enter paste | Esc close"
+            Font = _detailFont,
+            Margin = new Padding(0, 10, 0, 0),
+            Text = "Enter: paste   |   Right-click images: options   |   Esc: close"
         };
+
+        _imageActions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = WindowBackground,
+            Margin = new Padding(0, 8, 0, 0),
+            Visible = false,
+            WrapContents = true
+        };
+        _pasteFileButton = CreateActionButton("Paste file", ClipboardHistoryAction.PasteFile);
+        _imageActions.Controls.Add(_pasteFileButton);
+        _imageActions.Controls.Add(CreateActionButton("Paste image", ClipboardHistoryAction.PasteImage));
+        _imageActions.Controls.Add(CreateActionButton("Paste path", ClipboardHistoryAction.PastePath));
+        _imageActions.Controls.Add(CreateActionButton("Save as...", ClipboardHistoryAction.SaveAs));
+
+        _imageSetupPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = WindowBackground,
+            Margin = new Padding(0, 8, 0, 0),
+            Visible = false,
+            WrapContents = true
+        };
+        var imageSetupButton = new Button
+        {
+            Text = "Configure image sync...",
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlatStyle = FlatStyle.Flat,
+            ForeColor = _theme.SelectedText,
+            BackColor = CardSelectedBackground,
+            Margin = Padding.Empty,
+            Padding = new Padding(10, 4, 10, 4),
+            UseVisualStyleBackColor = false
+        };
+        imageSetupButton.FlatAppearance.BorderSize = 0;
+        imageSetupButton.Click += (_, _) => ImageSyncConfigurationRequested?.Invoke(this, EventArgs.Empty);
+        _imageSetupPanel.Controls.Add(imageSetupButton);
 
         _itemsListBox = new ListBox
         {
@@ -101,30 +242,132 @@ internal sealed class ClipboardHistoryPickerForm : Form
             BackColor = WindowBackground,
             ForeColor = PrimaryText,
             DrawMode = DrawMode.OwnerDrawFixed,
-            ItemHeight = 64
+            ItemHeight = Math.Max(64, Font.Height * 2 + 22),
+            Margin = Padding.Empty
         };
 
         _itemsListBox.MouseClick += ItemsListBox_MouseClick;
+        _itemsListBox.SelectedIndexChanged += (_, _) =>
+        {
+            var image = (_itemsListBox.SelectedItem as PickerItem)?.Item.Image;
+            _imageActions.Visible = image is not null;
+            _pasteFileButton.Visible = image?.IsFile == true;
+            _hintLabel.Text = image is null
+                ? "Enter: paste   |   Right-click images: options   |   Esc: close"
+                : "Paste path is temporary   |   Right-click: options   |   Esc: close";
+        };
         _itemsListBox.KeyDown += ItemsListBox_KeyDown;
         _itemsListBox.DrawItem += ItemsListBox_DrawItem;
+        _itemsListBox.FontChanged += (_, _) =>
+            _itemsListBox.ItemHeight = Math.Max(64, _itemsListBox.Font.Height * 2 + 22);
         _searchTextBox.TextChanged += (_, _) => ApplyFilter();
         _searchTextBox.KeyDown += SearchTextBox_KeyDown;
 
         searchPanel.Controls.Add(_searchTextBox);
-        headerPanel.Controls.Add(_statusLabel);
-        headerPanel.Controls.Add(searchPanel);
-        headerPanel.Controls.Add(titleLabel);
+        headerPanel.Controls.Add(titleLabel, 0, 0);
+        headerPanel.Controls.Add(_statusLabel, 0, 1);
+        headerPanel.Controls.Add(searchAndFilters, 0, 2);
 
-        Controls.Add(_itemsListBox);
-        Controls.Add(_hintLabel);
-        Controls.Add(headerPanel);
+        root.Controls.Add(headerPanel, 0, 0);
+        root.Controls.Add(_itemsListBox, 0, 1);
+        root.Controls.Add(_imageActions, 0, 2);
+        root.Controls.Add(_imageSetupPanel, 0, 3);
+        root.Controls.Add(_hintLabel, 0, 4);
+        Controls.Add(root);
+        FormClosed += (_, _) =>
+        {
+            _thumbnailCancellation.Cancel();
+            foreach (var thumbnail in _thumbnails.Values)
+            {
+                thumbnail.Dispose();
+            }
+            _thumbnails.Clear();
+            _detailFont.Dispose();
+            _badgeFont.Dispose();
+        };
     }
 
     public event EventHandler<ClipboardHistoryItemSelectedEventArgs>? ItemSelected;
 
+    public event EventHandler? ImageSyncConfigurationRequested;
+
+    private Button CreateActionButton(string text, ClipboardHistoryAction action)
+    {
+        var button = new Button
+        {
+            Text = text,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlatStyle = FlatStyle.Flat,
+            ForeColor = PrimaryText,
+            BackColor = PanelBackground,
+            Margin = new Padding(0, 0, 6, 0),
+            Padding = new Padding(9, 4, 9, 4),
+            UseVisualStyleBackColor = false
+        };
+        button.FlatAppearance.BorderSize = 0;
+        button.FlatAppearance.MouseOverBackColor = CardSelectedBackground;
+        button.FlatAppearance.MouseDownBackColor = CardSelectedBackground;
+        button.Click += (_, _) => SelectCurrentItem(action);
+        return button;
+    }
+
+    private void SelectFilter(string filter)
+    {
+        _kindFilter = filter;
+        UpdateFilterButtons();
+        UpdateImageSetupVisibility();
+        ApplyFilter();
+    }
+
+    private void UpdateImageSetupVisibility()
+        => _imageSetupPanel.Visible = _kindFilter == "Images" && _imageSyncEnabled == false;
+
+    private async Task LoadImageSyncStateAsync()
+    {
+        if (_imageService is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _imageSyncEnabled = await _imageService.IsEnabledAsync(_thumbnailCancellation.Token);
+            if (!IsDisposed)
+            {
+                UpdateImageSetupVisibility();
+                if (_kindFilter == "Images")
+                {
+                    ApplyFilter();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            _imageSyncUnavailable = true;
+        }
+    }
+
+    private void UpdateFilterButtons()
+    {
+        foreach (var (filter, button) in _filterButtons)
+        {
+            var selected = filter == _kindFilter;
+            button.BackColor = selected ? CardSelectedBackground : PanelBackground;
+            button.ForeColor = selected ? _theme.SelectedText : SecondaryText;
+            button.AccessibleDescription = selected ? "Selected filter" : "Filter clipboard history";
+        }
+    }
+
     public void ShowAtCursor(IWin32Window owner, Point? preferredLocation = null)
     {
-        Location = FitToWorkingArea(preferredLocation ?? Cursor.Position, Size);
+        var target = preferredLocation ?? Cursor.Position;
+        var area = Screen.FromPoint(target).WorkingArea;
+        Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+        Location = FitToWorkingArea(target, Size);
         Show(owner);
         BringPickerToFront();
     }
@@ -145,6 +388,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
     {
         ArgumentNullException.ThrowIfNull(result);
 
+        _imageSyncUnavailable = result.ImageSyncUnavailable;
         _allItems.Clear();
         _itemsListBox.Items.Clear();
         if (!result.HasItems)
@@ -152,7 +396,9 @@ internal sealed class ClipboardHistoryPickerForm : Form
             _searchTextBox.Enabled = false;
             _searchTextBox.Clear();
             _itemsListBox.Enabled = false;
-            SetStatus(FormatNoItemsMessage(result));
+            SetStatus(result.ImageSyncUnavailable
+                ? "Image history is unavailable. Check image sync settings."
+                : FormatNoItemsMessage(result));
             return;
         }
 
@@ -163,9 +409,15 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
         _searchTextBox.Enabled = true;
         _itemsListBox.Enabled = true;
-        _listStatusText = $"Ready to paste {_allItems.Count} Redis item(s).";
+        _listStatusText = result.ImageSyncUnavailable
+            ? "Image history unavailable. Showing text history."
+            : $"{_allItems.Count} item{(_allItems.Count == 1 ? "" : "s")} ready to paste";
         ApplyFilter();
-        _itemsListBox.Focus();
+        if (!_hasShownHistory)
+        {
+            _searchTextBox.Focus();
+            _hasShownHistory = true;
+        }
     }
 
     public void ShowCachedResult(ClipboardHistoryReadResult result)
@@ -189,20 +441,24 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
     public void ShowClipboardWriteFailure()
     {
-        SetStatus("The selected item could not be pasted. It was left on the local clipboard.");
+        SetStatus("The selected item could not be copied to the clipboard.");
     }
+
+    public void ShowClipboardChanged()
+        => SetStatus("Clipboard changed while loading. Your newer clipboard was preserved.");
 
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        ApplyNativeDarkMode();
+        ApplyNativeTheme();
         BringPickerToFront();
+        _ = LoadImageSyncStateAsync();
     }
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        ApplyNativeDarkMode();
+        ApplyNativeTheme();
     }
 
     protected override void OnDeactivate(EventArgs e)
@@ -231,7 +487,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
     private void ItemsListBox_MouseClick(object? sender, MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left)
+        if (e.Button is not (MouseButtons.Left or MouseButtons.Right))
         {
             return;
         }
@@ -243,6 +499,26 @@ internal sealed class ClipboardHistoryPickerForm : Form
         }
 
         _itemsListBox.SelectedIndex = clickedIndex;
+        if (e.Button == MouseButtons.Right && _itemsListBox.SelectedItem is PickerItem { Item.Image: not null } imageItem)
+        {
+            var menu = new ContextMenuStrip();
+            if (imageItem.Item.Image!.IsFile)
+            {
+                menu.Items.Add("Paste file", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PasteFile));
+            }
+            menu.Items.Add("Paste image", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PasteImage));
+            menu.Items.Add("Paste temporary path", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.PastePath));
+            menu.Items.Add("Save as...", null, (_, _) => SelectCurrentItem(ClipboardHistoryAction.SaveAs));
+            menu.Closed += (_, _) => menu.Dispose();
+            menu.Show(_itemsListBox, e.Location);
+            return;
+        }
+
+        if (e.Button != MouseButtons.Left)
+        {
+            return;
+        }
+
         SelectCurrentItem();
     }
 
@@ -261,7 +537,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
         }
     }
 
-    private void SelectCurrentItem()
+    private void SelectCurrentItem(ClipboardHistoryAction action = ClipboardHistoryAction.Default)
     {
         if (_itemsListBox.SelectedIndex < 0 && _itemsListBox.Items.Count > 0)
         {
@@ -275,24 +551,32 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
         ItemSelected?.Invoke(
             this,
-            new ClipboardHistoryItemSelectedEventArgs(pickerItem.Item));
+            new ClipboardHistoryItemSelectedEventArgs(pickerItem.Item, action));
     }
 
     private void ApplyFilter()
     {
         if (!_searchTextBox.Enabled && _allItems.Count == 0)
         {
+            if (_kindFilter == "Images" && _imageSyncEnabled == false)
+            {
+                SetStatus("Image sync is off. Configure it to save copied images.");
+            }
             return;
         }
 
         var query = _searchTextBox.Text.Trim();
+        var selectedItem = _itemsListBox.SelectedItem as PickerItem;
         _itemsListBox.BeginUpdate();
         try
         {
             _itemsListBox.Items.Clear();
             foreach (var item in _allItems)
             {
-                if (item.Matches(query))
+                if ((_kindFilter == "All"
+                    || (_kindFilter == "Text" && item.Item.Image is null)
+                    || (_kindFilter == "Images" && item.Item.Image is not null))
+                    && item.Matches(query))
                 {
                     _itemsListBox.Items.Add(item);
                 }
@@ -300,12 +584,17 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
             if (_itemsListBox.Items.Count > 0)
             {
-                _itemsListBox.SelectedIndex = 0;
+                var previousIndex = selectedItem is null ? -1 : _itemsListBox.Items.IndexOf(selectedItem);
+                _itemsListBox.SelectedIndex = previousIndex;
                 SetStatus(_listStatusText);
             }
             else if (_allItems.Count > 0)
             {
-                SetStatus("No matching clipboard items.");
+                SetStatus(_kindFilter == "Images" && _imageSyncEnabled == false
+                    ? "Image sync is off. Configure it to save copied images."
+                    : _kindFilter == "Images" && _imageSyncUnavailable
+                        ? "Image history is unavailable. Check image sync settings."
+                        : "No matching clipboard items.");
             }
         }
         finally
@@ -316,7 +605,10 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
     private void ItemsListBox_DrawItem(object? sender, DrawItemEventArgs e)
     {
-        e.DrawBackground();
+        using (var backgroundBrush = new SolidBrush(WindowBackground))
+        {
+            e.Graphics.FillRectangle(backgroundBrush, e.Bounds);
+        }
         if (e.Index < 0 || e.Index >= _itemsListBox.Items.Count)
         {
             return;
@@ -329,7 +621,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var isSelected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-        var cardBounds = Rectangle.Inflate(e.Bounds, -8, -5);
+        var cardBounds = Rectangle.Inflate(e.Bounds, 0, -4);
         var cardColor = isSelected ? CardSelectedBackground : CardBackground;
         using (var cardPath = CreateRoundedRectangle(cardBounds, 10))
         using (var cardBrush = new SolidBrush(cardColor))
@@ -337,61 +629,171 @@ internal sealed class ClipboardHistoryPickerForm : Form
             e.Graphics.FillPath(cardBrush, cardPath);
         }
 
-        var timeBounds = new Rectangle(cardBounds.Left + 12, cardBounds.Top + 8, 76, 20);
-        var previewBounds = new Rectangle(cardBounds.Left + 92, cardBounds.Top + 7, cardBounds.Width - 104, 24);
-        var detailBounds = new Rectangle(cardBounds.Left + 92, cardBounds.Top + 34, cardBounds.Width - 104, 18);
-        var timeColor = isSelected ? Color.White : AccentText;
-        var previewColor = Color.White;
-        var detailColor = isSelected ? Color.FromArgb(219, 234, 254) : SecondaryText;
+        if (isSelected)
+        {
+            using var accentBrush = new SolidBrush(_theme.SelectedText);
+            e.Graphics.FillRectangle(accentBrush, cardBounds.Left, cardBounds.Top + 10, 3, cardBounds.Height - 20);
+        }
 
-        TextRenderer.DrawText(
-            e.Graphics,
-            item.LocalTime,
-            Font,
-            timeBounds,
-            timeColor,
-            TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+        var tileSize = Math.Min(42, cardBounds.Height - 16);
+        var tileBounds = new Rectangle(cardBounds.Left + 12,
+            cardBounds.Top + (cardBounds.Height - tileSize) / 2, tileSize, tileSize);
+        using (var tilePath = CreateRoundedRectangle(tileBounds, 7))
+        using (var tileBrush = new SolidBrush(PanelBackground))
+        {
+            e.Graphics.FillPath(tileBrush, tilePath);
+        }
+
+        if (item.Item.Image is { } clip && _thumbnails.TryGetValue(clip.Id, out var thumbnail))
+        {
+            var scale = Math.Min((float)tileBounds.Width / thumbnail.Width, (float)tileBounds.Height / thumbnail.Height);
+            var width = Math.Max(1, (int)(thumbnail.Width * scale));
+            var height = Math.Max(1, (int)(thumbnail.Height * scale));
+            e.Graphics.DrawImage(thumbnail, new Rectangle(
+                tileBounds.Left + (tileBounds.Width - width) / 2,
+                tileBounds.Top + (tileBounds.Height - height) / 2,
+                width, height));
+        }
+        else
+        {
+            TextRenderer.DrawText(e.Graphics, item.Item.Image is null ? "T" : "IMG", _badgeFont,
+                tileBounds, AccentText,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            if (item.Item.Image is { } pendingClip && _imageService is not null
+                && !_thumbnailFailed.Contains(pendingClip.Id))
+            {
+                _ = LoadThumbnailsAsync([item.Item], _thumbnailCancellation.Token);
+            }
+        }
+
+        var contentLeft = tileBounds.Right + 12;
+        var timeWidth = Math.Max(64, TextRenderer.MeasureText(item.LocalTime, _detailFont).Width);
+        var timeBounds = new Rectangle(cardBounds.Right - timeWidth - 12, cardBounds.Top + 9, timeWidth, Font.Height + 4);
+        var contentWidth = Math.Max(0, timeBounds.Left - contentLeft - 8);
+        var previewBounds = new Rectangle(contentLeft, cardBounds.Top + 8, contentWidth, Font.Height + 6);
+        var detailBounds = new Rectangle(contentLeft, cardBounds.Top + cardBounds.Height / 2,
+            cardBounds.Right - contentLeft - 12, _detailFont.Height + 6);
         TextRenderer.DrawText(
             e.Graphics,
             item.Preview,
             Font,
             previewBounds,
-            previewColor,
+            isSelected ? _theme.SelectedText : PrimaryText,
             TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
         TextRenderer.DrawText(
             e.Graphics,
-            $"{item.Item.TextByteLength} bytes | {item.Item.CreatedUtc.ToLocalTime():dd MMM yyyy}",
-            Font,
+            item.Detail,
+            _detailFont,
             detailBounds,
-            detailColor,
+            isSelected ? _theme.SelectedSecondaryText : SecondaryText,
             TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+        TextRenderer.DrawText(
+            e.Graphics,
+            item.LocalTime,
+            _detailFont,
+            timeBounds,
+            isSelected ? _theme.SelectedSecondaryText : SecondaryText,
+            TextFormatFlags.SingleLine | TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+        if (isSelected && _itemsListBox.Focused && (e.State & DrawItemState.Focus) != 0)
+        {
+            e.DrawFocusRectangle();
+        }
     }
 
     private void SetStatus(string text) => _statusLabel.Text = text;
 
-    private void ApplyNativeDarkMode()
+    private async Task LoadThumbnailsAsync(IReadOnlyList<ClipboardHistoryItem> items, CancellationToken cancellationToken)
+    {
+        if (_imageService is null)
+        {
+            return;
+        }
+
+        foreach (var clip in items.Where(static item => item.Image is not null).Select(static item => item.Image!).Take(5))
+        {
+            if (cancellationToken.IsCancellationRequested || IsDisposed)
+            {
+                return;
+            }
+            if (_thumbnails.ContainsKey(clip.Id) || !_thumbnailPending.Add(clip.Id))
+            {
+                continue;
+            }
+
+            try
+            {
+                await _thumbnailGate.WaitAsync(cancellationToken);
+                byte[] bytes;
+                try
+                {
+                    bytes = await _imageService.DownloadAsync(clip, cancellationToken);
+                }
+                finally
+                {
+                    _thumbnailGate.Release();
+                }
+                var thumbnail = await Task.Run(() =>
+                {
+                    using var stream = new MemoryStream(bytes, writable: false);
+                    using var image = Image.FromStream(stream);
+                    var scale = Math.Min(48F / image.Width, 48F / image.Height);
+                    return image.GetThumbnailImage(
+                        Math.Max(1, (int)(image.Width * scale)),
+                        Math.Max(1, (int)(image.Height * scale)),
+                        null,
+                        IntPtr.Zero);
+                }, cancellationToken);
+                if (cancellationToken.IsCancellationRequested || IsDisposed)
+                {
+                    thumbnail.Dispose();
+                    return;
+                }
+
+                if (!_thumbnails.TryAdd(clip.Id, thumbnail))
+                {
+                    thumbnail.Dispose();
+                }
+                _itemsListBox.Invalidate();
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch
+            {
+                _thumbnailFailed.Add(clip.Id);
+            }
+            finally
+            {
+                _thumbnailPending.Remove(clip.Id);
+            }
+        }
+    }
+
+    private void ApplyNativeTheme()
     {
         if (!IsHandleCreated)
         {
             return;
         }
 
-        var enabled = 1;
+        var enabled = _theme.DarkTitleBar ? 1 : 0;
         _ = DwmSetWindowAttribute(
             Handle,
             DwmWindowAttributeUseImmersiveDarkMode,
             ref enabled,
             Marshal.SizeOf<int>());
-        _ = SetWindowTheme(Handle, DarkModeExplorerTheme, null);
+        var nativeTheme = _theme.DarkTitleBar ? DarkModeExplorerTheme : null;
+        _ = SetWindowTheme(Handle, nativeTheme, null);
 
         if (_itemsListBox.IsHandleCreated)
         {
-            _ = SetWindowTheme(_itemsListBox.Handle, DarkModeExplorerTheme, null);
+            _ = SetWindowTheme(_itemsListBox.Handle, nativeTheme, null);
         }
 
         if (_searchTextBox.IsHandleCreated)
         {
-            _ = SetWindowTheme(_searchTextBox.Handle, DarkModeExplorerTheme, null);
+            _ = SetWindowTheme(_searchTextBox.Handle, nativeTheme, null);
         }
     }
 
@@ -475,7 +877,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
         public PickerItem(ClipboardHistoryItem item)
         {
             Item = item;
-            Preview = item.Text
+            Preview = (item.Image is null ? item.Text : (item.Image.IsFile ? item.Image.FileName : "Screenshot"))
                 .ReplaceLineEndings(" ")
                 .Replace('\t', ' ')
                 .Trim();
@@ -485,6 +887,9 @@ internal sealed class ClipboardHistoryPickerForm : Form
             }
 
             LocalTime = item.CreatedUtc.ToLocalTime().ToString("HH:mm:ss");
+            Detail = item.Image is { } image
+                ? $"{(image.IsFile ? "Image file" : "Image")} | {image.Width} x {image.Height} | {FormatSize(image.ByteLength)}"
+                : $"Text | {FormatSize(item.TextByteLength)} | {item.CreatedUtc.ToLocalTime():dd MMM yyyy}";
         }
 
         public ClipboardHistoryItem Item { get; }
@@ -493,21 +898,42 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
         public string LocalTime { get; }
 
+        public string Detail { get; }
+
         public bool Matches(string query)
             => string.IsNullOrWhiteSpace(query)
                 || Preview.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || Item.Text.Contains(query, StringComparison.OrdinalIgnoreCase);
 
         public override string ToString() => $"{LocalTime}  {Preview}  ({Item.TextByteLength} bytes)";
+
+        private static string FormatSize(long bytes) => bytes switch
+        {
+            >= 1024 * 1024 => $"{bytes / (1024d * 1024):0.#} MiB",
+            >= 1024 => $"{bytes / 1024d:0.#} KiB",
+            _ => $"{bytes} B"
+        };
     }
 }
 
 internal sealed class ClipboardHistoryItemSelectedEventArgs : EventArgs
 {
-    public ClipboardHistoryItemSelectedEventArgs(ClipboardHistoryItem item)
+    public ClipboardHistoryItemSelectedEventArgs(ClipboardHistoryItem item, ClipboardHistoryAction action = ClipboardHistoryAction.Default)
     {
         Item = item;
+        Action = action;
     }
 
     public ClipboardHistoryItem Item { get; }
+
+    public ClipboardHistoryAction Action { get; }
+}
+
+internal enum ClipboardHistoryAction
+{
+    Default,
+    PasteImage,
+    PasteFile,
+    PastePath,
+    SaveAs
 }

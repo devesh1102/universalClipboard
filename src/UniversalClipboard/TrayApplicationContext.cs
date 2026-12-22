@@ -8,6 +8,7 @@ using UniversalClipboard.Configuration;
 using UniversalClipboard.Diagnostics;
 using UniversalClipboard.Hashing;
 using UniversalClipboard.Hotkeys;
+using UniversalClipboard.Images;
 using UniversalClipboard.Pasting;
 using UniversalClipboard.Redis;
 using UniversalClipboard.Secrets;
@@ -32,6 +33,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly IClipboardPasteOrchestrator _pasteOrchestrator;
     private readonly ClipboardHistoryCache _historyCache;
     private readonly IClipboardTextWriter _clipboardTextWriter;
+    private readonly ImageSyncSettingsStore _imageSettingsStore;
+    private readonly ISecretStore _imageSecretStore;
+    private readonly ImageClipService _imageClipService;
+    private readonly ImageFileCache _imageFileCache = new();
+    private uint _ownImageClipboardSequence;
+    private uint _configurationClipboardSequence;
+    private bool _configurationDialogOpen;
     private readonly ClipboardUploadSuppressionTracker _uploadSuppressionTracker;
     private readonly IClipHashProvider _hashProvider;
     private readonly GlobalHotkey _historyHotkey;
@@ -76,6 +84,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _clipboardMonitor = new WinFormsClipboardMonitor(_shellForm, new WinFormsClipboardTextReader());
         _appConfigStore = new JsonAppConfigStore();
         _secretStore = new WindowsSecretStore();
+        _imageSettingsStore = new ImageSyncSettingsStore();
+        _imageSecretStore = ImageSyncSettingsStore.CreateSecretStore();
+        _imageClipService = new ImageClipService(
+            _imageSettingsStore, _imageSecretStore, _appConfigStore,
+            new RedisConnectionOptionsFactory(_secretStore));
+        _ = Task.Run(() => _imageFileCache.DeleteExpired(DateTimeOffset.UtcNow));
         _clock = new SystemClock();
         var hashProvider = new Sha256ClipHashProvider();
         _statusStore = new InMemoryAppStatusStore(
@@ -110,6 +124,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _clipboardMonitor.ClipboardUpdated += OnClipboardUpdated;
         _clipboardMonitor.ClipboardUpdateProcessed += OnClipboardUpdateProcessed;
         _clipboardMonitor.TextAvailable += OnClipboardTextAvailable;
+        _clipboardMonitor.ImageAvailable += OnClipboardImageAvailable;
         _writeStatusMenuItem = new ToolStripMenuItem(
             FormatWriteStatusMenuText(_statusStore.Current));
         _historyStatusMenuItem = new ToolStripMenuItem(
@@ -232,6 +247,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(_startWithWindowsMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Configure Redis...", null, (_, _) => ShowConfigurationDialog());
+        menu.Items.Add("Configure image sync...", null, (_, _) => ShowImageConfigurationDialog());
         menu.Items.Add(_configureHotkeyMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
@@ -263,11 +279,65 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void ShowConfigurationDialog()
     {
-        using var dialog = new RedisConfigurationDialog(
-            new RedisConfigurationPresenter(_appConfigStore, _secretStore));
-        if (dialog.ShowDialog(_shellForm) == DialogResult.OK)
+        _configurationDialogOpen = true;
+        try
         {
-            QueueConfigurationRefresh();
+            using var dialog = new RedisConfigurationDialog(
+                new RedisConfigurationPresenter(_appConfigStore, _secretStore));
+            if (dialog.ShowDialog(_shellForm) == DialogResult.OK)
+            {
+                QueueConfigurationRefresh();
+            }
+        }
+        finally
+        {
+            _configurationClipboardSequence = ClipboardNativeMethods.GetClipboardSequenceNumber();
+            _configurationDialogOpen = false;
+        }
+    }
+
+    private async void ShowImageConfigurationDialog()
+    {
+        _configurationDialogOpen = true;
+        DialogResult result;
+        try
+        {
+            using var dialog = new ImageSyncConfigurationDialog(_imageSettingsStore, _imageSecretStore);
+            result = dialog.ShowDialog(_shellForm);
+        }
+        finally
+        {
+            _configurationClipboardSequence = ClipboardNativeMethods.GetClipboardSequenceNumber();
+            _configurationDialogOpen = false;
+        }
+
+        if (result == DialogResult.OK)
+        {
+            await RefreshImageCaptureSettingAsync();
+            QueueHistoryCacheRefresh();
+        }
+    }
+
+    private async Task RefreshImageCaptureSettingAsync()
+    {
+        try
+        {
+            var enabled = await _imageClipService.IsEnabledAsync(_shutdownCancellation.Token);
+            if (!_shellForm.IsDisposed)
+            {
+                if (_shellForm.InvokeRequired)
+                {
+                    _shellForm.BeginInvoke((Action)(() => _clipboardMonitor.ImageCaptureEnabled = enabled));
+                }
+                else
+                {
+                    _clipboardMonitor.ImageCaptureEnabled = enabled;
+                }
+            }
+        }
+        catch
+        {
+            _clipboardMonitor.ImageCaptureEnabled = false;
         }
     }
 
@@ -368,6 +438,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void OnClipboardUpdated(object? sender, EventArgs e)
     {
         System.Threading.Interlocked.Increment(ref _clipboardUpdateGeneration);
+        if (_clipboardMonitor.ImageCaptureEnabled
+            && ClipboardNativeMethods.GetClipboardSequenceNumber() != _ownImageClipboardSequence)
+        {
+            lock (_systemClipboardSyncGate)
+            {
+                _lastUserClipboardObservedUtc = _clock.UtcNow;
+            }
+        }
     }
 
     private void OnClipboardUpdateProcessed(object? sender, EventArgs e)
@@ -379,6 +457,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void OnClipboardTextAvailable(object? sender, ClipboardTextChangedEventArgs e)
     {
+        if (_configurationDialogOpen
+            || ClipboardNativeMethods.GetClipboardSequenceNumber() == _configurationClipboardSequence)
+        {
+            return;
+        }
+
         var shouldSuppressUpload = _uploadSuppressionTracker.ShouldSuppress(e.Candidate);
         if (!shouldSuppressUpload)
         {
@@ -400,6 +484,90 @@ internal sealed class TrayApplicationContext : ApplicationContext
             CancellationToken.None);
     }
 
+    private void OnClipboardImageAvailable(object? sender, ClipboardImageChangedEventArgs e)
+    {
+        if (_configurationDialogOpen || e.SequenceNumber == _ownImageClipboardSequence
+            || e.SequenceNumber == _configurationClipboardSequence)
+        {
+            e.Image?.Dispose();
+            return;
+        }
+
+        lock (_systemClipboardSyncGate)
+        {
+            _lastUserClipboardHash = null;
+            _lastUserClipboardObservedUtc = _clock.UtcNow;
+        }
+
+        if (!_clipboardUploadReady)
+        {
+            e.Image?.Dispose();
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var settings = await _imageSettingsStore.LoadAsync(_shutdownCancellation.Token);
+                if (e.Image is not null)
+                {
+                    using (e.Image)
+                    using (var stream = new MemoryStream())
+                    {
+                        e.Image.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+                        await _imageClipService.UploadAsync(
+                            stream.ToArray(), "screenshot.png", "image/png", false, _shutdownCancellation.Token);
+                    }
+                }
+                else
+                {
+                    foreach (var path in e.FilePaths)
+                    {
+                        var name = Path.GetFileName(path);
+                        var type = Path.GetExtension(name).Equals(".png", StringComparison.OrdinalIgnoreCase)
+                            ? "image/png" : "image/jpeg";
+                        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+                        if (file.Length <= 0 || file.Length > settings.MaxImageBytes)
+                        {
+                            throw new InvalidDataException("Image file exceeds the configured limit.");
+                        }
+
+                        using var data = new MemoryStream((int)file.Length);
+                        var buffer = new byte[81920];
+                        int count;
+                        while ((count = await file.ReadAsync(buffer, _shutdownCancellation.Token)) != 0)
+                        {
+                            if (data.Length + count > settings.MaxImageBytes)
+                            {
+                                throw new InvalidDataException("Image file exceeds the configured limit.");
+                            }
+                            await data.WriteAsync(buffer.AsMemory(0, count), _shutdownCancellation.Token);
+                        }
+
+                        await _imageClipService.UploadAsync(
+                            data.ToArray(), name, type, true, _shutdownCancellation.Token);
+                    }
+                }
+
+                QueueHistoryCacheRefresh();
+            }
+            catch (OperationCanceledException)
+            {
+                e.Image?.Dispose();
+            }
+            catch
+            {
+                e.Image?.Dispose();
+                if (!_shellForm.IsDisposed)
+                {
+                    _shellForm.BeginInvoke((Action)(() =>
+                        _notifyIcon.ShowBalloonTip(3000, "Image sync", "Image upload failed. Check image sync settings.", ToolTipIcon.Warning)));
+                }
+            }
+        });
+    }
+
     private async Task RefreshConfigurationStatusAsync()
     {
         try
@@ -408,6 +576,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 .ConfigureAwait(false);
 
             ReportAndApplyAvailability(availability);
+            await RefreshImageCaptureSettingAsync().ConfigureAwait(false);
             var hotkeyText = await LoadHistoryHotkeyTextAsync(_shutdownCancellation.Token)
                 .ConfigureAwait(false);
             RegisterHistoryHotkeyOnUiThread(hotkeyText);
@@ -438,7 +607,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         UpdateOpenHistoryMenuItem();
         var clipboardUpdateGenerationAtRefreshStart = CurrentClipboardUpdateGeneration();
         _historyPasteTarget = _foregroundPasteTarget.CaptureCurrent();
-        var picker = new ClipboardHistoryPickerForm();
+        var picker = new ClipboardHistoryPickerForm(_imageClipService);
         _historyPickerForm = picker;
         picker.FormClosed += (_, _) =>
         {
@@ -449,6 +618,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
         };
         picker.ItemSelected += HistoryPicker_ItemSelected;
+        picker.ImageSyncConfigurationRequested += (_, _) =>
+        {
+            picker.Close();
+            ShowImageConfigurationDialog();
+        };
         picker.ShowAtCursor(_shellForm, _historyPasteTarget.PreferredPickerLocation);
         var cachedResult = _historyCache.Snapshot();
         if (cachedResult is { HasItems: true })
@@ -527,6 +701,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         var picker = sender as ClipboardHistoryPickerForm;
         var pasteTarget = _historyPasteTarget;
+        if (e.Item.Image is { } image)
+        {
+            await PasteImageAsync(picker, pasteTarget, image, e.Action);
+            return;
+        }
+
         _uploadSuppressionTracker.SuppressText(e.Item.Text);
         try
         {
@@ -559,6 +739,175 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _uploadSuppressionTracker.Clear();
             picker?.ShowClipboardWriteFailure();
         }
+    }
+
+    private async Task PasteImageAsync(
+        ClipboardHistoryPickerForm? picker,
+        ForegroundWindowTarget pasteTarget,
+        ImageClip image,
+        ClipboardHistoryAction action)
+    {
+        var expectedGeneration = CurrentClipboardUpdateGeneration();
+        var expectedSequence = ClipboardNativeMethods.GetClipboardSequenceNumber();
+        try
+        {
+            var bytes = await _imageClipService.DownloadAsync(image, _shutdownCancellation.Token);
+            if (action == ClipboardHistoryAction.SaveAs)
+            {
+                picker?.Close();
+                using var dialog = new SaveFileDialog
+                {
+                    FileName = image.FileName,
+                    Filter = image.ContentType == "image/png"
+                        ? "PNG image (*.png)|*.png" : "JPEG image (*.jpg;*.jpeg)|*.jpg;*.jpeg",
+                    OverwritePrompt = true
+                };
+                if (dialog.ShowDialog(_shellForm) == DialogResult.OK)
+                {
+                    var temporaryPath = Path.Combine(
+                        Path.GetDirectoryName(dialog.FileName)!,
+                        $".universalclipboard-{Guid.NewGuid():N}.tmp");
+                    try
+                    {
+                        await File.WriteAllBytesAsync(temporaryPath, bytes, _shutdownCancellation.Token);
+                        File.Move(temporaryPath, dialog.FileName, overwrite: true);
+                    }
+                    finally
+                    {
+                        if (File.Exists(temporaryPath))
+                        {
+                            File.Delete(temporaryPath);
+                        }
+                    }
+                }
+                return;
+            }
+
+            var selectedAction = action == ClipboardHistoryAction.Default
+                ? (image.IsFile ? ClipboardHistoryAction.PasteFile : ClipboardHistoryAction.PasteImage)
+                : action;
+            string? path = null;
+            if (selectedAction is ClipboardHistoryAction.PasteFile or ClipboardHistoryAction.PastePath)
+            {
+                path = await _imageFileCache.StoreAsync(image, bytes, _shutdownCancellation.Token);
+            }
+
+            bool ClipboardUnchanged() =>
+                CurrentClipboardUpdateGeneration() == expectedGeneration
+                && ClipboardNativeMethods.GetClipboardSequenceNumber() == expectedSequence;
+            if (!ClipboardUnchanged())
+            {
+                picker?.ShowClipboardChanged();
+                return;
+            }
+
+            if (selectedAction == ClipboardHistoryAction.PastePath)
+            {
+                _uploadSuppressionTracker.SuppressText(path!);
+                var result = await _clipboardTextWriter.TryWriteTextAsync(
+                    path!, ClipboardUnchanged,
+                    _shutdownCancellation.Token);
+                if (!result.Succeeded)
+                {
+                    _uploadSuppressionTracker.Clear();
+                    if (result.WasSkipped)
+                    {
+                        picker?.ShowClipboardChanged();
+                    }
+                    else
+                    {
+                        picker?.ShowClipboardWriteFailure();
+                    }
+                    return;
+                }
+            }
+            else if (selectedAction == ClipboardHistoryAction.PasteFile)
+            {
+                var paths = new System.Collections.Specialized.StringCollection { path! };
+                var data = new DataObject();
+                data.SetFileDropList(paths);
+                using var effect = new MemoryStream(BitConverter.GetBytes(1));
+                data.SetData("Preferred DropEffect", effect);
+                if (!await WriteImageClipboardAsync(
+                    () => System.Windows.Forms.Clipboard.SetDataObject(data, true), ClipboardUnchanged))
+                {
+                    picker?.ShowClipboardWriteFailure();
+                    return;
+                }
+                _ownImageClipboardSequence = ClipboardNativeMethods.GetClipboardSequenceNumber();
+            }
+            else
+            {
+                using var stream = new MemoryStream(bytes, writable: false);
+                using var source = Image.FromStream(stream);
+                using var bitmap = new Bitmap(source);
+                var data = new DataObject();
+                data.SetImage(bitmap);
+                using var png = image.ContentType == "image/png" ? new MemoryStream(bytes, writable: false) : null;
+                if (png is not null)
+                {
+                    data.SetData("PNG", false, png);
+                }
+                if (!await WriteImageClipboardAsync(
+                    () => System.Windows.Forms.Clipboard.SetDataObject(data, true), ClipboardUnchanged))
+                {
+                    picker?.ShowClipboardWriteFailure();
+                    return;
+                }
+                _ownImageClipboardSequence = ClipboardNativeMethods.GetClipboardSequenceNumber();
+            }
+
+            lock (_systemClipboardSyncGate)
+            {
+                _lastUserClipboardHash = null;
+                _lastUserClipboardObservedUtc = _clock.UtcNow;
+            }
+
+            picker?.Close();
+            if (!await _foregroundPasteTarget.PasteAsync(pasteTarget, _shutdownCancellation.Token))
+            {
+                ShowAutomaticPasteFailure();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            if (picker is { IsDisposed: false })
+            {
+                picker.ShowClipboardWriteFailure();
+            }
+            else
+            {
+                MessageBox.Show(_shellForm, "The image could not be downloaded or saved.",
+                    ApplicationMetadata.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+    }
+
+    private async Task<bool> WriteImageClipboardAsync(Action write, Func<bool> shouldWrite)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            _shutdownCancellation.Token.ThrowIfCancellationRequested();
+            if (!shouldWrite())
+            {
+                return false;
+            }
+
+            try
+            {
+                write();
+                return true;
+            }
+            catch (System.Runtime.InteropServices.ExternalException) when (attempt < 2)
+            {
+                await Task.Delay(20, _shutdownCancellation.Token);
+            }
+        }
+
+        return false;
     }
 
     private void ShowAutomaticPasteFailure()
@@ -920,14 +1269,35 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var readResult = await _pasteOrchestrator
             .ReadRecentAsync(AppConfigDefaults.HistoryPickerLimit, cancellationToken)
             .ConfigureAwait(false);
-        _historyCache.ApplyRefreshResult(readResult);
-        _lastHistoryRefreshResult = readResult;
-        UpdateHistoryStatusOnUiThread();
         await TrySyncSystemClipboardAsync(
                 readResult,
                 clipboardUpdateGenerationAtRefreshStart,
                 cancellationToken)
             .ConfigureAwait(false);
+        try
+        {
+            var images = await _imageClipService.ReadRecentAsync(cancellationToken).ConfigureAwait(false);
+            if (images.Count > 0)
+            {
+                var items = readResult.Items.Concat(images.Select(ClipboardHistoryItem.FromImage))
+                    .OrderByDescending(static item => item.CreatedUtc)
+                    .Take(AppConfigDefaults.HistoryPickerLimit)
+                    .ToArray();
+                readResult = ClipboardHistoryReadResult.Found(items, readResult.RedisEndpoint ?? string.Empty);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            readResult = readResult.WithImageSyncUnavailable();
+        }
+
+        _historyCache.ApplyRefreshResult(readResult);
+        _lastHistoryRefreshResult = readResult;
+        UpdateHistoryStatusOnUiThread();
         return readResult;
     }
 
@@ -984,6 +1354,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         lock (_systemClipboardSyncGate)
         {
             return !_systemClipboardSyncActive
+                || _configurationDialogOpen
                 || string.Equals(itemHash, _lastSystemClipboardSyncHash, StringComparison.Ordinal)
                 || string.Equals(itemHash, _lastUserClipboardHash, StringComparison.Ordinal)
                 || (_lastUserClipboardObservedUtc != default
@@ -1335,6 +1706,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _clipboardMonitor.ClipboardUpdated -= OnClipboardUpdated;
         _clipboardMonitor.ClipboardUpdateProcessed -= OnClipboardUpdateProcessed;
         _clipboardMonitor.TextAvailable -= OnClipboardTextAvailable;
+        _clipboardMonitor.ImageAvailable -= OnClipboardImageAvailable;
         _historyHotkey.Dispose();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();

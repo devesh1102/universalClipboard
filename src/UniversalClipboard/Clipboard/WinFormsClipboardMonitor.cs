@@ -42,6 +42,10 @@ internal sealed class WinFormsClipboardMonitor : IClipboardMonitor
 
     public event EventHandler<ClipboardTextChangedEventArgs>? TextAvailable;
 
+    public event EventHandler<ClipboardImageChangedEventArgs>? ImageAvailable;
+
+    public bool ImageCaptureEnabled { get; set; }
+
     public bool IsRunning => _isRegistered;
 
     public void Start()
@@ -136,13 +140,119 @@ internal sealed class WinFormsClipboardMonitor : IClipboardMonitor
             return;
         }
 
-        var result = _textReader.TryReadText(observedUtc.Value);
-        if (result.Candidate is { } candidate)
+        if (!ImageCaptureEnabled || !TryReadImage())
         {
-            TextAvailable?.Invoke(this, new ClipboardTextChangedEventArgs(candidate));
+            var result = _textReader.TryReadText(observedUtc.Value);
+            if (result.Candidate is { } candidate)
+            {
+                TextAvailable?.Invoke(this, new ClipboardTextChangedEventArgs(candidate));
+            }
         }
 
         ClipboardUpdateProcessed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool TryReadImage()
+    {
+        for (var attempt = 0; attempt < WinFormsClipboardTextReader.DefaultMaxAttempts; attempt++)
+        {
+            try
+            {
+                return TryReadImageOnce();
+            }
+            catch (ExternalException) when (attempt < WinFormsClipboardTextReader.DefaultMaxAttempts - 1)
+            {
+                Thread.Sleep(WinFormsClipboardTextReader.DefaultRetryDelay);
+            }
+            catch (ExternalException)
+            {
+                return false;
+            }
+            catch (ThreadStateException)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private bool TryReadImageOnce()
+    {
+        try
+        {
+            var sequence = ClipboardNativeMethods.GetClipboardSequenceNumber();
+            if (System.Windows.Forms.Clipboard.ContainsFileDropList())
+            {
+                var files = System.Windows.Forms.Clipboard.GetFileDropList().Cast<string>().ToArray();
+                if (files.Length is > 0 and <= 10 && files.All(static path =>
+                    Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase)
+                    || Path.GetExtension(path).Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+                    || Path.GetExtension(path).Equals(".jpeg", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (ClipboardNativeMethods.GetClipboardSequenceNumber() != sequence)
+                    {
+                        return false;
+                    }
+                    ImageAvailable?.Invoke(this, new ClipboardImageChangedEventArgs(
+                        null, files, sequence));
+                    return true;
+                }
+
+                return false;
+            }
+
+            var data = System.Windows.Forms.Clipboard.GetDataObject();
+            if (data?.GetDataPresent("PNG") == true)
+            {
+                var encoded = data.GetData("PNG");
+                using var stream = encoded switch
+                {
+                    Stream sourceStream when sourceStream.CanSeek && sourceStream.Length <= 50 * 1024 * 1024 => sourceStream,
+                    byte[] bytes when bytes.Length <= 50 * 1024 * 1024 => new MemoryStream(bytes, writable: false),
+                    _ => null
+                };
+                if (stream is not null)
+                {
+                    stream.Position = 0;
+                    using var png = Image.FromStream(stream);
+                    return PublishImage(png, sequence);
+                }
+            }
+
+            if (System.Windows.Forms.Clipboard.ContainsImage())
+            {
+                using var source = System.Windows.Forms.Clipboard.GetImage();
+                return source is not null && PublishImage(source, sequence);
+            }
+        }
+        catch (ArgumentException)
+        {
+        }
+        catch (OutOfMemoryException)
+        {
+        }
+
+        return false;
+    }
+
+    private bool PublishImage(Image source, uint sequence)
+    {
+        if (source.Width <= 0 || source.Height <= 0 || (long)source.Width * source.Height > 32_000_000)
+        {
+            return false;
+        }
+
+        var image = new Bitmap(source);
+        if (ImageAvailable is null || ClipboardNativeMethods.GetClipboardSequenceNumber() != sequence)
+        {
+            image.Dispose();
+            return false;
+        }
+
+        ImageAvailable.Invoke(this, new ClipboardImageChangedEventArgs(
+            image, [], sequence));
+        return true;
     }
 
     private void EnsureOnUiThread()

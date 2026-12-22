@@ -1,9 +1,17 @@
+using UniversalClipboard.Images;
+
 namespace UniversalClipboard.Pasting;
 
 public sealed record ClipboardHistoryItem(
     string Text,
     int TextByteLength,
-    DateTimeOffset CreatedUtc);
+    DateTimeOffset CreatedUtc)
+{
+    public ImageClip? Image { get; init; }
+
+    public static ClipboardHistoryItem FromImage(ImageClip clip)
+        => new(string.Empty, 0, clip.CreatedUtc) { Image = clip };
+}
 
 public sealed class ClipboardHistoryReadResult
 {
@@ -30,6 +38,14 @@ public sealed class ClipboardHistoryReadResult
     public ClipboardPasteFailureReason? FailureReason { get; }
 
     public string? RedisEndpoint { get; }
+
+    public bool ImageSyncUnavailable { get; private set; }
+
+    public ClipboardHistoryReadResult WithImageSyncUnavailable()
+    {
+        ImageSyncUnavailable = true;
+        return this;
+    }
 
     public bool HasItems => Disposition == ClipboardPasteReadDisposition.Found && Items.Count > 0;
 
