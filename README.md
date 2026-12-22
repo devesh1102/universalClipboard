@@ -1,14 +1,15 @@
 # universalClipboard
 
-Windows tray app for sharing plain-text clipboard history across machines through Azure Redis.
+Windows tray app for sharing clipboard history across machines through Azure Redis, with optional image storage in Azure Blob Storage.
 
-universalClipboard watches local clipboard text, uploads it to Redis, and gives you a fast `Alt+V` history picker that can paste Redis-backed clipboard items into the app you were typing in.
+universalClipboard watches local clipboard text, uploads it to Redis, and gives you a fast `Alt+V` history picker. Optional image sync stores image data in Azure Blob Storage and image history metadata in Redis.
 
 ## Features
 
 - Windows tray app built with .NET 8 WinForms.
 - Azure Redis-backed clipboard history.
 - Plain-text clipboard upload with local duplicate suppression.
+- Optional PNG and JPEG clipboard image and image-file sync through Azure Blob Storage.
 - Configurable Redis endpoint, sync namespace, access key, and history hotkey.
 - Redis read/write connection checks from the settings dialog.
 - Global history hotkey, default `Alt+V`.
@@ -28,6 +29,7 @@ universalClipboard watches local clipboard text, uploads it to Redis, and gives 
 - Windows 10/11.
 - Azure Cache for Redis or Azure Managed Redis with TLS enabled.
 - A Redis access key or compatible connection string.
+- For image sync: an HTTPS Azure Storage connection string, or a private Azure Blob container with a container SAS URL.
 - .NET 8 SDK only if you want to build from source.
 
 ## Download installer
@@ -169,8 +171,27 @@ Press `Alt+V` by default.
 - Type in the search box to filter history.
 - Press `Enter` to paste the selected item.
 - Press `Esc` to close.
+- Use **All**, **Text**, or **Images** to filter. Image actions are shown when an image is selected.
 
 The picker tries to open near the active text caret. Some modern apps do not expose their caret through classic Windows APIs, so universalClipboard falls back to the mouse position.
+
+### Image sync
+
+Image sync is disabled by default and requires configuration on each upgraded machine:
+
+1. Obtain the storage account connection string. Alternatively, use an HTTPS container SAS URL with read, create, write, and delete permissions.
+2. In the tray menu, choose **Configure image sync...**, enter the connection string, enable image sync, and save. Leave the container name blank to use the private `universalclipboard-images` container, which the app creates if needed; the credential must allow container creation. Alternatively, enter the name of an existing container. For a container SAS URL, enter the URL in the connection-string field; the container name is optional. Use the same container, Redis sync namespace, and image limits on each machine: a lower history limit on any uploading client trims the shared image history.
+3. Configure a lifecycle policy for the container's `images/` prefix to delete blobs after a period at least as long as the longest retention configured on any client. For the maximum configurable retention, use at least 365 days. This policy is required to eventually remove orphaned blobs if a client crashes or cleanup fails.
+
+The connection string or SAS URL is stored in Windows Credential Manager, with a separate DPAPI fallback file, not in Redis or JSON. Storage account keys generally grant broader access than a container-scoped SAS; use a dedicated account or appropriately scoped, expiring credentials. Avoid copying credentials while clipboard uploads are active. The image settings are kept separately from the original application configuration so older versions can still read their configuration.
+
+Copied image pixels are encoded as PNG. PNG and JPEG files copied in Explorer retain their original bytes and filename. In history, click a screenshot to paste its pixels or a copied image file to paste a file reference. Select an image to access **Paste image**, **Paste file** (for file entries), **Paste path**, and **Save as...**.
+
+**Paste path** points to a per-user local cache, not a path on other machines. Cached files older than seven days are cleaned up on application startup; use **Save as...** for a permanent copy. Automatic Windows clipboard polling remains text-only.
+
+The defaults are five image history entries per namespace, 10 MiB per image, and 30-day history expiry. Images are also limited to 32 million pixels. Trimmed or expired blobs are deleted best-effort when history is trimmed or refreshed; Azure lifecycle cleanup is still required for failures and orphans. Soft-delete or versioning can increase storage usage. The picker downloads images for thumbnails and when an image action is selected.
+
+Older versions continue syncing text but cannot see images. An older client with Windows clipboard sync enabled may replace a local image with synced text; disable that setting on older machines or upgrade them.
 
 ### Automatic paste behavior
 
@@ -216,7 +237,9 @@ uc:{syncNamespace}:clips
 - Retention: latest 100 clips.
 - Content type: `text/plain`.
 
-No Redis-side duplicate keys or plaintext secret keys are created by the app.
+Optional image metadata is stored separately in `uc:{syncNamespace}:image-clips`. Image bytes are stored in the configured Blob container. The existing text sorted set remains compatible with older clients.
+
+No plaintext secret keys are created in Redis by the app.
 
 ## Configuration and secrets
 
@@ -256,7 +279,7 @@ PHASE-1A-UPLOAD-ONLY.md        Original phase plan and design notes
 
 ## Security notes
 
-- The app is plain-text only today.
+- Clipboard text, image metadata and filenames are stored in Redis; image bytes are stored in the configured Blob container. Restrict access to both services.
 - Clipboard content is intentionally not written to logs.
 - Status and error messages avoid exposing clipboard content and Redis secrets.
 - Redis keys are never stored in source code.
@@ -264,7 +287,7 @@ PHASE-1A-UPLOAD-ONLY.md        Original phase plan and design notes
 
 ## Current limitations
 
-- Text-only clipboard content.
+- Explorer file sync is limited to PNG and JPEG image files; directories and other file types are not synced.
 - Automatic paste is best-effort and can be blocked by elevated/protected windows.
 - Caret positioning may fall back to mouse position in Chromium/Electron/WPF/WinUI apps.
 - No durable local history database; the local cache is in-memory.
@@ -274,7 +297,7 @@ PHASE-1A-UPLOAD-ONLY.md        Original phase plan and design notes
 
 - Redis Pub/Sub or Streams for near-real-time cache updates.
 - Persistent encrypted local history.
-- File/image clipboard sync backed by Azure Blob Storage for bounded binary payloads.
+- Support more file types and richer image formats.
 - HTML/rich-text clipboard support.
 - Better installer and signed release build.
 - Full settings window.
