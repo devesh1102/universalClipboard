@@ -156,7 +156,8 @@ internal sealed class HotkeyConfigurationDialog : DpiAwareForm
     private static Label CreateFieldLabel(string text) => new()
     {
         AutoSize = true,
-        Anchor = AnchorStyles.Left,
+        Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.MiddleLeft,
         Margin = new Padding(3, 6, 12, 6),
         Text = text
     };

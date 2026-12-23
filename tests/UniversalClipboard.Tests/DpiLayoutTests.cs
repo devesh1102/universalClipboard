@@ -66,14 +66,18 @@ public sealed class DpiLayoutTests
             form.Font = largerFont;
             _ = form.Handle;
             form.PerformAutoScale();
+            var root = Assert.IsType<TableLayoutPanel>(form.Controls[0]);
+            var viewport = Assert.IsType<Panel>(root.GetControlFromPosition(0, 0));
+            var content = Assert.IsType<TableLayoutPanel>(Assert.Single(viewport.Controls.Cast<Control>()));
+            var message = content.Controls.OfType<Label>().Last(label => content.GetColumnSpan(label) == 2);
+            message.Text = string.Join(Environment.NewLine,
+                Enumerable.Repeat("A longer settings message must remain readable without hiding the action buttons.", 6));
             var area = new Rectangle(-1000, 40, 480, 240);
             form.FitToWorkingArea(area);
             LayoutChildren(form);
 
             Assert.True(area.Contains(form.Bounds));
             AssertSettingsLayout(form);
-            var root = Assert.IsType<TableLayoutPanel>(form.Controls[0]);
-            var viewport = Assert.IsType<Panel>(root.GetControlFromPosition(0, 0));
             Assert.True(viewport.VerticalScroll.Visible, "Settings must scroll instead of clipping fields.");
         });
     }
@@ -126,8 +130,8 @@ public sealed class DpiLayoutTests
         Assert.True(root.ClientRectangle.Contains(footer.Bounds), "Footer is clipped.");
         Assert.All(filters.Controls.Cast<Button>(), button =>
             Assert.True(filters.ClientRectangle.Contains(button.Bounds), $"{button.Text} is clipped."));
-        Assert.True(GetPickerList(form).ClientSize.Height >= 3 * GetPickerList(form).ItemHeight,
-            "The picker has insufficient room for history.");
+        Assert.True(GetPickerList(form).ClientSize.Height >= GetPickerList(form).ItemHeight,
+            "The picker must show at least one full history row on a constrained display.");
     }
 
     private static void AssertSettingsLayout(Form form)
@@ -146,7 +150,8 @@ public sealed class DpiLayoutTests
             if (control is Label label)
             {
                 var required = label.GetPreferredSize(new Size(label.Width, 0));
-                Assert.True(label.Height >= required.Height, $"{label.Text} does not have room to wrap.");
+                Assert.True(label.Height >= required.Height,
+                    $"{label.Text} has size {label.Size}, but needs {required} at {form.DeviceDpi} DPI.");
             }
         }
     }

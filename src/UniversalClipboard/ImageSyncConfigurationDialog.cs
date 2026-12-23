@@ -89,7 +89,8 @@ internal sealed class ImageSyncConfigurationDialog : DpiAwareForm
         {
             Text = label,
             AutoSize = true,
-            Anchor = AnchorStyles.Left,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
             Margin = new Padding(3, 6, 12, 6)
         }, 0, row);
         layout.Controls.Add(control, 1, row);

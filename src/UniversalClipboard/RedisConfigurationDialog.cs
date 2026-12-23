@@ -368,7 +368,8 @@ internal sealed class RedisConfigurationDialog : DpiAwareForm
     private static Label CreateFieldLabel(string text) => new()
     {
         AutoSize = true,
-        Anchor = AnchorStyles.Left,
+        Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.MiddleLeft,
         MaximumSize = new Size(145, 0),
         Margin = new Padding(3, 6, 12, 6),
         Text = text
