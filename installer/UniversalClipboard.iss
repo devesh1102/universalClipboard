@@ -1,4 +1,7 @@
 #define AppName "UniversalClipboard"
+#if Ver < EncodeVer(6, 6, 0)
+  #error Inno Setup 6.6 or newer is required for consistent DPI sizing.
+#endif
 #ifndef AppVersion
 #define AppVersion "1.0.0"
 #endif
@@ -22,6 +25,9 @@ VersionInfoProductVersion={#VersionInfoVersion}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+WizardStyle=modern
+WizardSizePercent=100
+WizardKeepAspectRatio=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=UniversalClipboard-Setup-{#AppVersion}
 Compression=lzma2

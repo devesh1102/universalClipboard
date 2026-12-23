@@ -5,7 +5,7 @@ using UniversalClipboard.Hotkeys;
 
 namespace UniversalClipboard;
 
-internal sealed class HotkeyConfigurationDialog : Form
+internal sealed class HotkeyConfigurationDialog : DpiAwareForm
 {
     private readonly IAppConfigStore _configStore;
     private readonly TextBox _hotkeyTextBox;
@@ -15,6 +15,7 @@ internal sealed class HotkeyConfigurationDialog : Form
     private AppConfig? _config;
 
     public HotkeyConfigurationDialog(IAppConfigStore configStore)
+        : base(new Size(420, 180), centerOnCursor: true)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
 
@@ -24,9 +25,6 @@ internal sealed class HotkeyConfigurationDialog : Form
         MinimizeBox = false;
         ShowIcon = false;
         ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(420, 155);
-        AutoScaleMode = AutoScaleMode.Dpi;
 
         _hotkeyTextBox = new TextBox
         {
@@ -35,7 +33,7 @@ internal sealed class HotkeyConfigurationDialog : Form
         };
         _statusLabel = new Label
         {
-            AutoSize = false,
+            AutoSize = true,
             Dock = DockStyle.Fill,
             Text = "Use a modifier plus a key, for example Alt+V or Ctrl+Shift+V."
         };
@@ -55,6 +53,7 @@ internal sealed class HotkeyConfigurationDialog : Form
         AcceptButton = _saveButton;
         CancelButton = _cancelButton;
         Controls.Add(BuildLayout());
+        ResumeLayout(true);
     }
 
     protected override async void OnShown(EventArgs e)
@@ -68,34 +67,19 @@ internal sealed class HotkeyConfigurationDialog : Form
         var layout = new TableLayoutPanel
         {
             ColumnCount = 2,
-            Dock = DockStyle.Fill,
-            Padding = new Padding(12),
-            RowCount = 3
+            RowCount = 2
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         layout.Controls.Add(CreateFieldLabel("History hotkey"), 0, 0);
         layout.Controls.Add(_hotkeyTextBox, 1, 0);
         layout.Controls.Add(_statusLabel, 0, 1);
         layout.SetColumnSpan(_statusLabel, 2);
 
-        var buttons = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false
-        };
-        buttons.Controls.Add(_cancelButton);
-        buttons.Controls.Add(_saveButton);
-        layout.Controls.Add(buttons, 0, 2);
-        layout.SetColumnSpan(buttons, 2);
-
-        return layout;
+        return CreateSettingsLayout(layout, _cancelButton, _saveButton);
     }
 
     private async Task LoadConfigAsync()
@@ -173,6 +157,7 @@ internal sealed class HotkeyConfigurationDialog : Form
     {
         AutoSize = true,
         Anchor = AnchorStyles.Left,
+        Margin = new Padding(3, 6, 12, 6),
         Text = text
     };
 }

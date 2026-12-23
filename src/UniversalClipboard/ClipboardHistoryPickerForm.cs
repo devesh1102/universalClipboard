@@ -7,7 +7,7 @@ using UniversalClipboard.Pasting;
 
 namespace UniversalClipboard;
 
-internal sealed class ClipboardHistoryPickerForm : Form
+internal sealed class ClipboardHistoryPickerForm : DpiAwareForm
 {
     private readonly PickerTheme _theme;
     private Color WindowBackground => _theme.WindowBackground;
@@ -24,8 +24,8 @@ internal sealed class ClipboardHistoryPickerForm : Form
     private readonly Label _hintLabel;
     private readonly FlowLayoutPanel _imageSetupPanel;
     private readonly Dictionary<string, Button> _filterButtons = new(StringComparer.Ordinal);
-    private readonly Font _detailFont;
-    private readonly Font _badgeFont;
+    private Font _detailFont;
+    private Font _badgeFont;
     private readonly List<PickerItem> _allItems = [];
     private readonly ImageClipService? _imageService;
     private readonly Dictionary<string, Image> _thumbnails = new(StringComparer.Ordinal);
@@ -40,6 +40,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
     private string _listStatusText = "Select an item to paste it into the previous window.";
 
     public ClipboardHistoryPickerForm(ImageClipService? imageService = null, PickerTheme? theme = null)
+        : base(new Size(590, 550))
     {
         _imageService = imageService;
         _theme = theme ?? PickerTheme.Current();
@@ -51,8 +52,6 @@ internal sealed class ClipboardHistoryPickerForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         TopMost = true;
-        ClientSize = new Size(590, 550);
-        AutoScaleMode = AutoScaleMode.Dpi;
         KeyPreview = true;
         BackColor = WindowBackground;
         ForeColor = PrimaryText;
@@ -229,8 +228,7 @@ internal sealed class ClipboardHistoryPickerForm : Form
         _itemsListBox.MouseClick += ItemsListBox_MouseClick;
         _itemsListBox.KeyDown += ItemsListBox_KeyDown;
         _itemsListBox.DrawItem += ItemsListBox_DrawItem;
-        _itemsListBox.FontChanged += (_, _) =>
-            _itemsListBox.ItemHeight = Math.Max(64, _itemsListBox.Font.Height * 2 + 22);
+        _itemsListBox.FontChanged += (_, _) => UpdateItemMetrics();
         _searchTextBox.TextChanged += (_, _) => ApplyFilter();
         _searchTextBox.KeyDown += SearchTextBox_KeyDown;
 
@@ -252,14 +250,24 @@ internal sealed class ClipboardHistoryPickerForm : Form
                 thumbnail.Dispose();
             }
             _thumbnails.Clear();
-            _detailFont.Dispose();
-            _badgeFont.Dispose();
         };
+        ResumeLayout(true);
+        UpdateItemMetrics();
     }
 
     public event EventHandler<ClipboardHistoryItemSelectedEventArgs>? ItemSelected;
 
     public event EventHandler? ImageSyncConfigurationRequested;
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            _detailFont?.Dispose();
+            _badgeFont?.Dispose();
+        }
+    }
 
     private void SelectFilter(string filter)
     {
@@ -314,10 +322,9 @@ internal sealed class ClipboardHistoryPickerForm : Form
     public void ShowAtCursor(IWin32Window owner, Point? preferredLocation = null)
     {
         var target = preferredLocation ?? Cursor.Position;
-        var area = Screen.FromPoint(target).WorkingArea;
-        Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
-        Location = FitToWorkingArea(target, Size);
+        Location = target;
         Show(owner);
+        Location = FitToWorkingArea(target, Size);
         BringPickerToFront();
     }
 
@@ -410,6 +417,35 @@ internal sealed class ClipboardHistoryPickerForm : Form
         ApplyNativeTheme();
     }
 
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        UpdateItemMetrics();
+        Invalidate(true);
+    }
+
+    private void UpdateItemMetrics()
+    {
+        var detailFont = new Font(_itemsListBox.Font.FontFamily, _itemsListBox.Font.SizeInPoints * 0.9F);
+        if (_detailFont.Equals(detailFont))
+        {
+            detailFont.Dispose();
+        }
+        else
+        {
+            var previousDetailFont = _detailFont;
+            _detailFont = detailFont;
+            _hintLabel.Font = _detailFont;
+            previousDetailFont.Dispose();
+        }
+
+        var previousBadgeFont = _badgeFont;
+        _badgeFont = new Font(_itemsListBox.Font, FontStyle.Bold);
+        _itemsListBox.ItemHeight = Math.Max(LogicalToDeviceUnits(64),
+            _itemsListBox.Font.Height + _detailFont.Height + LogicalToDeviceUnits(22));
+        previousBadgeFont.Dispose();
+    }
+
     protected override void OnDeactivate(EventArgs e)
     {
         base.OnDeactivate(e);
@@ -494,9 +530,10 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
     private Rectangle GetImageMenuBounds(Rectangle itemBounds)
     {
-        var cardBounds = Rectangle.Inflate(itemBounds, 0, -4);
-        var size = Math.Min(cardBounds.Height - 8, Math.Max(32, Font.Height + 10));
-        return new Rectangle(cardBounds.Right - size - 4,
+        var cardBounds = Rectangle.Inflate(itemBounds, 0, -LogicalToDeviceUnits(4));
+        var size = Math.Min(cardBounds.Height - LogicalToDeviceUnits(8),
+            Math.Max(LogicalToDeviceUnits(32), Font.Height + LogicalToDeviceUnits(10)));
+        return new Rectangle(cardBounds.Right - size - LogicalToDeviceUnits(4),
             cardBounds.Top + (cardBounds.Height - size) / 2, size, size);
     }
 
@@ -599,9 +636,9 @@ internal sealed class ClipboardHistoryPickerForm : Form
 
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var isSelected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-        var cardBounds = Rectangle.Inflate(e.Bounds, 0, -4);
+        var cardBounds = Rectangle.Inflate(e.Bounds, 0, -LogicalToDeviceUnits(4));
         var cardColor = isSelected ? CardSelectedBackground : CardBackground;
-        using (var cardPath = CreateRoundedRectangle(cardBounds, 10))
+        using (var cardPath = CreateRoundedRectangle(cardBounds, LogicalToDeviceUnits(10)))
         using (var cardBrush = new SolidBrush(cardColor))
         {
             e.Graphics.FillPath(cardBrush, cardPath);
@@ -610,13 +647,14 @@ internal sealed class ClipboardHistoryPickerForm : Form
         if (isSelected)
         {
             using var accentBrush = new SolidBrush(_theme.SelectedText);
-            e.Graphics.FillRectangle(accentBrush, cardBounds.Left, cardBounds.Top + 10, 3, cardBounds.Height - 20);
+            e.Graphics.FillRectangle(accentBrush, cardBounds.Left, cardBounds.Top + LogicalToDeviceUnits(10),
+                LogicalToDeviceUnits(3), cardBounds.Height - LogicalToDeviceUnits(20));
         }
 
-        var tileSize = Math.Min(42, cardBounds.Height - 16);
-        var tileBounds = new Rectangle(cardBounds.Left + 12,
+        var tileSize = Math.Min(LogicalToDeviceUnits(42), cardBounds.Height - LogicalToDeviceUnits(16));
+        var tileBounds = new Rectangle(cardBounds.Left + LogicalToDeviceUnits(12),
             cardBounds.Top + (cardBounds.Height - tileSize) / 2, tileSize, tileSize);
-        using (var tilePath = CreateRoundedRectangle(tileBounds, 7))
+        using (var tilePath = CreateRoundedRectangle(tileBounds, LogicalToDeviceUnits(7)))
         using (var tileBrush = new SolidBrush(PanelBackground))
         {
             e.Graphics.FillPath(tileBrush, tilePath);
@@ -644,32 +682,35 @@ internal sealed class ClipboardHistoryPickerForm : Form
             }
         }
 
-        var contentLeft = tileBounds.Right + 12;
-        var contentRight = cardBounds.Right - 12;
+        var contentLeft = tileBounds.Right + LogicalToDeviceUnits(12);
+        var contentRight = cardBounds.Right - LogicalToDeviceUnits(12);
         if (item.Item.Image is not null)
         {
             var menuBounds = GetImageMenuBounds(e.Bounds);
-            contentRight = menuBounds.Left - 8;
-            using var menuPath = CreateRoundedRectangle(menuBounds, 6);
+            contentRight = menuBounds.Left - LogicalToDeviceUnits(8);
+            using var menuPath = CreateRoundedRectangle(menuBounds, LogicalToDeviceUnits(6));
             using var menuBackground = new SolidBrush(PanelBackground);
             using var menuDots = new SolidBrush(PrimaryText);
             e.Graphics.FillPath(menuBackground, menuPath);
-            var diameter = Math.Clamp(Font.Height / 7, 3, 5);
+            var diameter = Math.Clamp(Font.Height / 7, LogicalToDeviceUnits(3), LogicalToDeviceUnits(5));
             var centerX = menuBounds.Left + (menuBounds.Width - diameter) / 2;
             var centerY = menuBounds.Top + (menuBounds.Height - diameter) / 2;
             for (var offset = -1; offset <= 1; offset++)
             {
-                e.Graphics.FillEllipse(menuDots, centerX, centerY + offset * (diameter + 2), diameter, diameter);
+                e.Graphics.FillEllipse(menuDots, centerX,
+                    centerY + offset * (diameter + LogicalToDeviceUnits(2)), diameter, diameter);
             }
         }
 
         var timeWidth = Math.Min(Math.Max(0, contentRight - contentLeft),
-            Math.Max(64, TextRenderer.MeasureText(item.LocalTime, _detailFont).Width));
-        var timeBounds = new Rectangle(contentRight - timeWidth, cardBounds.Top + 9, timeWidth, Font.Height + 4);
-        var contentWidth = Math.Max(0, timeBounds.Left - contentLeft - 8);
-        var previewBounds = new Rectangle(contentLeft, cardBounds.Top + 8, contentWidth, Font.Height + 6);
+            Math.Max(LogicalToDeviceUnits(64), TextRenderer.MeasureText(item.LocalTime, _detailFont).Width));
+        var timeBounds = new Rectangle(contentRight - timeWidth, cardBounds.Top + LogicalToDeviceUnits(9),
+            timeWidth, Font.Height + LogicalToDeviceUnits(4));
+        var contentWidth = Math.Max(0, timeBounds.Left - contentLeft - LogicalToDeviceUnits(8));
+        var previewBounds = new Rectangle(contentLeft, cardBounds.Top + LogicalToDeviceUnits(8),
+            contentWidth, Font.Height + LogicalToDeviceUnits(6));
         var detailBounds = new Rectangle(contentLeft, cardBounds.Top + cardBounds.Height / 2,
-            Math.Max(0, contentRight - contentLeft), _detailFont.Height + 6);
+            Math.Max(0, contentRight - contentLeft), _detailFont.Height + LogicalToDeviceUnits(6));
         TextRenderer.DrawText(
             e.Graphics,
             item.Preview,

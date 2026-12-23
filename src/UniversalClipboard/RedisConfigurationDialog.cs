@@ -6,7 +6,7 @@ using UniversalClipboard.Secrets;
 
 namespace UniversalClipboard;
 
-internal sealed class RedisConfigurationDialog : Form
+internal sealed class RedisConfigurationDialog : DpiAwareForm
 {
     private static readonly TimeSpan ConnectionCheckTimeout = TimeSpan.FromSeconds(10);
     private readonly RedisConfigurationPresenter _presenter;
@@ -24,6 +24,7 @@ internal sealed class RedisConfigurationDialog : Form
     private bool _formClosed;
 
     public RedisConfigurationDialog(RedisConfigurationPresenter presenter)
+        : base(new Size(640, 320), centerOnCursor: true)
     {
         _presenter = presenter ?? throw new ArgumentNullException(nameof(presenter));
 
@@ -33,9 +34,6 @@ internal sealed class RedisConfigurationDialog : Form
         MinimizeBox = false;
         ShowIcon = false;
         ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(640, 320);
-        AutoScaleMode = AutoScaleMode.Dpi;
 
         _syncNamespaceTextBox = new TextBox
         {
@@ -65,7 +63,7 @@ internal sealed class RedisConfigurationDialog : Form
         };
         _statusLabel = new Label
         {
-            AutoSize = false,
+            AutoSize = true,
             Dock = DockStyle.Fill,
             ForeColor = SystemColors.ControlText,
             Text = "Paste a full Redis connection string into the endpoint field and click Populate, or enter endpoint and key separately. The access key is stored securely and never written to JSON."
@@ -100,6 +98,7 @@ internal sealed class RedisConfigurationDialog : Form
         AcceptButton = _saveButton;
         CancelButton = _cancelButton;
         Controls.Add(BuildLayout());
+        ResumeLayout(true);
     }
 
     protected override async void OnShown(EventArgs e)
@@ -130,19 +129,15 @@ internal sealed class RedisConfigurationDialog : Form
         var layout = new TableLayoutPanel
         {
             ColumnCount = 2,
-            Dock = DockStyle.Fill,
-            Padding = new Padding(12),
-            RowCount = 6
+            RowCount = 5
         };
 
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
+        for (var row = 0; row < layout.RowCount; row++)
+        {
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
 
         layout.Controls.Add(CreateFieldLabel("Sync namespace"), 0, 0);
         layout.Controls.Add(_syncNamespaceTextBox, 1, 0);
@@ -155,21 +150,7 @@ internal sealed class RedisConfigurationDialog : Form
         layout.Controls.Add(_statusLabel, 0, 4);
         layout.SetColumnSpan(_statusLabel, 2);
 
-        var buttons = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false
-        };
-        buttons.Controls.Add(_cancelButton);
-        buttons.Controls.Add(_saveButton);
-        buttons.Controls.Add(_checkWriteButton);
-        buttons.Controls.Add(_checkReadButton);
-        layout.Controls.Add(buttons, 0, 5);
-        layout.SetColumnSpan(buttons, 2);
-
-        return layout;
+        return CreateSettingsLayout(layout, _cancelButton, _saveButton, _checkWriteButton, _checkReadButton);
     }
 
     private async Task LoadExistingConfigAsync()
@@ -388,6 +369,8 @@ internal sealed class RedisConfigurationDialog : Form
     {
         AutoSize = true,
         Anchor = AnchorStyles.Left,
+        MaximumSize = new Size(145, 0),
+        Margin = new Padding(3, 6, 12, 6),
         Text = text
     };
 }

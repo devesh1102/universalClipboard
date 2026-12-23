@@ -43,8 +43,10 @@ jobs:
 
       - name: Ensure Inno Setup is available
         run: |
-          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
-            choco install innosetup --yes --no-progress
+          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $compiler) -or
+              [version](Get-Item $compiler).VersionInfo.ProductVersion -lt [version]'6.6.0') {
+            choco upgrade innosetup --version=6.7.4 --yes --no-progress
             if ($LASTEXITCODE -ne 0) {
               throw "Inno Setup installation failed."
             }

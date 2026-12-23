@@ -3,7 +3,7 @@ using UniversalClipboard.Secrets;
 
 namespace UniversalClipboard;
 
-internal sealed class ImageSyncConfigurationDialog : Form
+internal sealed class ImageSyncConfigurationDialog : DpiAwareForm
 {
     private readonly ImageSyncSettingsStore _settingsStore;
     private readonly ImageSyncConfigurationService _configurationService;
@@ -17,27 +17,27 @@ internal sealed class ImageSyncConfigurationDialog : Form
     private ImageSyncSettings _settings = new();
 
     public ImageSyncConfigurationDialog(ImageSyncSettingsStore settingsStore, ISecretStore secretStore)
+        : base(new Size(560, 420), centerOnCursor: true)
     {
         _settingsStore = settingsStore;
         _configurationService = new ImageSyncConfigurationService(settingsStore, secretStore);
         Text = "Configure image sync";
-        Width = 560;
-        Height = 460;
-        StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
 
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(12),
             ColumnCount = 2,
-            RowCount = 9,
+            RowCount = 8,
             AutoSize = true
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (var row = 0; row < layout.RowCount; row++)
+        {
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
         _enabled = new CheckBox { Text = "Enable image sync", AutoSize = true };
         _connectionString = new TextBox { Dock = DockStyle.Fill, UseSystemPasswordChar = true };
         _containerName = new TextBox { Dock = DockStyle.Fill };
@@ -47,9 +47,6 @@ internal sealed class ImageSyncConfigurationDialog : Form
         _status = new Label { AutoSize = true, Dock = DockStyle.Fill };
         var save = new Button { Text = "Save", AutoSize = true };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
-        var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
-        buttons.Controls.Add(save);
-        buttons.Controls.Add(cancel);
         layout.Controls.Add(_enabled, 1, 0);
         AddRow(layout, 1, "Connection string", _connectionString);
         AddRow(layout, 2, "Container name", _containerName);
@@ -60,13 +57,12 @@ internal sealed class ImageSyncConfigurationDialog : Form
         {
             Text = "Blank container: universalclipboard-images (created if needed). Blank credential keeps the saved one. Container SAS URLs are also supported.",
             AutoSize = true,
-            MaximumSize = new Size(480, 0)
+            Dock = DockStyle.Fill
         }, 0, 6);
         layout.SetColumnSpan(layout.GetControlFromPosition(0, 6)!, 2);
         layout.Controls.Add(_status, 0, 7);
         layout.SetColumnSpan(_status, 2);
-        layout.Controls.Add(buttons, 1, 8);
-        Controls.Add(layout);
+        Controls.Add(CreateSettingsLayout(layout, cancel, save));
         CancelButton = cancel;
         save.Click += async (_, _) =>
         {
@@ -84,11 +80,18 @@ internal sealed class ImageSyncConfigurationDialog : Form
             }
         };
         Shown += async (_, _) => await LoadSettingsAsync();
+        ResumeLayout(true);
     }
 
     private static void AddRow(TableLayoutPanel layout, int row, string label, Control control)
     {
-        layout.Controls.Add(new Label { Text = label, AutoSize = true }, 0, row);
+        layout.Controls.Add(new Label
+        {
+            Text = label,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(3, 6, 12, 6)
+        }, 0, row);
         layout.Controls.Add(control, 1, row);
     }
 

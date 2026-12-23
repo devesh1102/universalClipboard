@@ -31,7 +31,9 @@ public sealed class ClipboardHistoryPickerFormTests
             form.Font = font;
             _ = form.Handle;
             form.PerformAutoScale();
-            Assert.Equal(new Size(590, 550), form.ClientSize);
+            typeof(DpiAwareForm).GetMethod("OnLoad", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(form, [EventArgs.Empty]);
+            Assert.Equal(form.LogicalToDeviceUnits(new Size(590, 550)), form.ClientSize);
             form.Scale(new SizeF(scale, scale));
             form.PerformLayout();
             var root = Assert.IsType<TableLayoutPanel>(form.Controls[0]);

@@ -32,6 +32,12 @@ universalClipboard watches local clipboard text, uploads it to Redis, and gives 
 - For image sync: an HTTPS Azure Storage connection string, or a private Azure Blob container with a container SAS URL.
 - .NET 8 SDK only if you want to build from source.
 
+## Display scaling
+
+The picker and settings follow each monitor's Windows display scaling, not its resolution. A 4K monitor at 200% should show a similar-sized UI to a physically equal-sized 1080p monitor at 100%, with sharper rendering. Windows are kept within the monitor's working area, and settings scroll when space is limited while keeping the action buttons visible.
+
+The installer and uninstaller use Inno Setup's own DPI handling, with an explicit base size and preserved aspect ratio; they do not inherit the application's per-monitor DPI policy.
+
 ## Download installer
 
 For normal installation, download the latest setup executable from [GitHub Releases](https://github.com/devesh1102/universalClipboard/releases/latest).
@@ -94,7 +100,7 @@ Keep that install folder read-only at runtime. UniversalClipboard stores writabl
 
 ## Build the installer
 
-UniversalClipboard uses an Inno Setup installer for machine-wide installs. Install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then run:
+UniversalClipboard uses an Inno Setup installer for machine-wide installs. Install [Inno Setup 6.6 or newer](https://jrsoftware.org/isinfo.php), then run:
 
 ```powershell
 .\build\package-installer.ps1
